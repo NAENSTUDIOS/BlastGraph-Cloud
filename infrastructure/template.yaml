@@ -1,0 +1,382 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  NAENSTUDIOS BlastGraph Cloud v1.0.0 — Private, event-driven serverless Terraform plan
+  analysis pipeline using pinned blastgraph-core. No public API, no live scanning.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+  MaxInputBytes:
+    Type: Number
+    Default: 5242880
+    MinValue: 1024
+    MaxValue: 5242880
+  LambdaMemoryMB:
+    Type: Number
+    Default: 512
+    AllowedValues: [256, 512, 1024]
+  LambdaTimeoutSeconds:
+    Type: Number
+    Default: 30
+    MinValue: 5
+    MaxValue: 60
+  LambdaReservedConcurrency:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    MaxValue: 10
+  RetentionDays:
+    Type: Number
+    Default: 7
+    AllowedValues: [1, 3, 7, 14, 30]
+  MonthlyQuotaLimit:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    MaxValue: 10000
+  PresignedPostTTLSeconds:
+    Type: Number
+    Default: 300
+    MinValue: 60
+    MaxValue: 300
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional email address for redacted HIGH/CRITICAL alerts and AWS Budget notifications.
+  DynamoDBBillingMode:
+    Type: String
+    Default: PAY_PER_REQUEST
+    AllowedValues: [PAY_PER_REQUEST, PROVISIONED]
+
+Conditions:
+  UseProvisionedBilling: !Equals [!Ref DynamoDBBillingMode, PROVISIONED]
+  HasNotificationEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+
+Resources:
+  PlanBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireUploadsAndReportsAfterRetention
+            Status: Enabled
+            ExpirationInDays: !Ref RetentionDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref RetentionDays
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  PlanBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PlanBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt PlanBucket.Arn
+              - !Sub "${PlanBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+          - Sid: DenyUnencryptedOrWrongSSEPutObject
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:PutObject"
+            Resource: !Sub "${PlanBucket.Arn}/*"
+            Condition:
+              StringNotEquals:
+                "s3:x-amz-server-side-encryption": "AES256"
+
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "blastgraph-cloud-${Environment}-state"
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+      BillingMode: !Ref DynamoDBBillingMode
+      ProvisionedThroughput: !If
+        - UseProvisionedBilling
+        - ReadCapacityUnits: 2
+          WriteCapacityUnits: 2
+        - !Ref AWS::NoValue
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "blastgraph-cloud-${Environment}-alerts"
+
+  AlertEmailSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasNotificationEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  AnalyzerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/blastgraph-cloud-${Environment}-analyzer"
+      RetentionInDays: !Ref RetentionDays
+
+  AnalyzerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "blastgraph-cloud-${Environment}-analyzer-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BlastGraphCloudAnalyzerLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadUploadedPlansOnly
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+
+                Resource: !Sub "arn:${AWS::Partition}:s3:::blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}/uploads/*"
+              - Sid: WriteReportsOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}/reports/*"
+              - Sid: StateTableItemAccessOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt StateTable.Arn
+              - Sid: PublishRedactedAlertsOnly
+                Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !Ref AlertTopic
+              - Sid: WriteExplicitLogGroupOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/blastgraph-cloud-${Environment}-analyzer:*"
+
+  AnalyzerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: AnalyzerLogGroup
+    Properties:
+      FunctionName: !Sub "blastgraph-cloud-${Environment}-analyzer"
+      CodeUri: ../
+      Handler: blastgraph_cloud_entrypoint.analyze_handler
+      Runtime: python3.12
+      Architectures:
+        - arm64
+      MemorySize: !Ref LambdaMemoryMB
+      Timeout: !Ref LambdaTimeoutSeconds
+      ReservedConcurrentExecutions: !Ref LambdaReservedConcurrency
+      Role: !GetAtt AnalyzerExecutionRole.Arn
+      Environment:
+        Variables:
+          BUCKET_NAME: !Sub "blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}"
+          TABLE_NAME: !Ref StateTable
+          TOPIC_ARN: !Ref AlertTopic
+          MAX_INPUT_BYTES: !Ref MaxInputBytes
+          MONTHLY_QUOTA_LIMIT: !Ref MonthlyQuotaLimit
+          RETENTION_DAYS: !Ref RetentionDays
+          LEASE_SECONDS: "45"
+      Events:
+        PlanUploadEvent:
+          Type: S3
+          Properties:
+            Bucket: !Ref PlanBucket
+            Events: s3:ObjectCreated:*
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: uploads/
+                  - Name: suffix
+                    Value: .json
+
+  AnalyzerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "blastgraph-cloud-${Environment}-lambda-errors"
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref AnalyzerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  UploadAuthorizerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/blastgraph-cloud-${Environment}-upload-authorizer"
+      RetentionInDays: !Ref RetentionDays
+
+  UploadAuthorizerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "blastgraph-cloud-${Environment}-upload-authorizer-role"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: BlastGraphCloudAuthorizerLeastPrivilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: PresignUploadsPutOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}/uploads/*"
+              - Sid: ReserveMonthlyQuotaAndJobOnly
+                Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt StateTable.Arn
+              - Sid: WriteAuthorizerLogGroupOnly
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/blastgraph-cloud-${Environment}-upload-authorizer:*"
+
+  UploadAuthorizerFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: UploadAuthorizerLogGroup
+    Properties:
+      FunctionName: !Sub "blastgraph-cloud-${Environment}-upload-authorizer"
+      CodeUri: ../
+      Handler: blastgraph_cloud_entrypoint.authorize_handler
+      Runtime: python3.12
+      Architectures:
+        - arm64
+      MemorySize: 256
+      Timeout: 10
+      ReservedConcurrentExecutions: !Ref LambdaReservedConcurrency
+      Role: !GetAtt UploadAuthorizerExecutionRole.Arn
+      Environment:
+        Variables:
+          BUCKET_NAME: !Sub "blastgraph-cloud-${Environment}-${AWS::AccountId}-${AWS::Region}"
+          TABLE_NAME: !Ref StateTable
+          MAX_INPUT_BYTES: !Ref MaxInputBytes
+          MONTHLY_QUOTA_LIMIT: !Ref MonthlyQuotaLimit
+          PRESIGNED_POST_TTL_SECONDS: !Ref PresignedPostTTLSeconds
+          RETENTION_DAYS: !Ref RetentionDays
+
+  UploadAuthorizerErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "blastgraph-cloud-${Environment}-authorizer-errors"
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref UploadAuthorizerFunction
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  MonthlyCostBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasNotificationEmail
+    Properties:
+      Budget:
+        BudgetName: !Sub "blastgraph-cloud-${Environment}-5usd-budget"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 5
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref NotificationEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref NotificationEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref NotificationEmail
+
+Outputs:
+  BucketName:
+    Value: !Ref PlanBucket
+  TableName:
+    Value: !Ref StateTable
+  TopicArn:
+    Value: !Ref AlertTopic
+  AnalyzerFunctionName:
+    Value: !Ref AnalyzerFunction
+  UploadAuthorizerFunctionName:
+    Value: !Ref UploadAuthorizerFunction
+  UploadAuthorizerFunctionArn:
+    Value: !GetAtt UploadAuthorizerFunction.Arn
+  LogGroupName:
+    Value: !Ref AnalyzerLogGroup

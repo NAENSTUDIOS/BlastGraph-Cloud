@@ -1,0 +1,43 @@
+name: BlastGraph Cloud CI (Mocked & Template Security Only)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Deny all GITHUB_TOKEN permissions unless explicitly granted to a job.
+permissions: {}
+
+jobs:
+  cloud-tests:
+    permissions:
+      contents: read
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned dependencies (offline/mocked tests only)
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint check
+        run: |
+          ruff check src tests cli
+          ruff format --check src tests cli
+
+      - name: Run unit, parity, reliability, security, and template validation tests
+        run: pytest -v
+
+      - name: Verify SAM template structure with AWS SAM CLI (no deploy)
+        uses: aws-actions/setup-sam@v2
+
+      - name: Validate SAM template
+        run: sam validate --template-file infrastructure/template.yaml --lint

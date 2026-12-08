@@ -1,0 +1,13 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeUploadAuthorizerOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": "arn:aws:lambda:ap-south-1:<ACCOUNT_ID>:function:blastgraph-cloud-<ENV>-upload-authorizer"
+    }
+  ]
+}

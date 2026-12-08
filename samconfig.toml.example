@@ -1,0 +1,9 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "blastgraph-cloud-dev"
+region = "ap-south-1"
+capabilities = "CAPABILITY_NAMED_IAM"
+confirm_changeset = true
+resolve_s3 = true
+parameter_overrides = "Environment=dev DynamoDBBillingMode=PAY_PER_REQUEST RetentionDays=7 MonthlyQuotaLimit=100 LambdaReservedConcurrency=2"

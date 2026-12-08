@@ -1,0 +1,12 @@
+.aws-sam/
+.git/
+.github/
+.pytest_cache/
+.ruff_cache/
+.venv/
+__pycache__/
+*.pyc
+docs/
+scripts/
+tests/
+samconfig.toml*

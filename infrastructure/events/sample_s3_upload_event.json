@@ -1,0 +1,24 @@
+{
+  "Records": [
+    {
+      "eventVersion": "2.1",
+      "eventSource": "aws:s3",
+      "awsRegion": "ap-south-1",
+      "eventTime": "2026-12-08T10:00:00.000Z",
+      "eventName": "ObjectCreated:Put",
+      "s3": {
+        "s3SchemaVersion": "1.0",
+        "configurationId": "PlanUploadEvent",
+        "bucket": {
+          "name": "blastgraph-cloud-dev-000000000000-ap-south-1",
+          "arn": "arn:aws:s3:::blastgraph-cloud-dev-000000000000-ap-south-1"
+        },
+        "object": {
+          "key": "uploads/11111111-1111-4111-8111-111111111111/plan.json",
+          "size": 4096,
+          "versionId": "exampleVersionId001"
+        }
+      }
+    }
+  ]
+}
