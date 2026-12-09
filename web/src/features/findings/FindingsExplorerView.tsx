@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { ArrowUpDown, GitBranch, Info, Search, ShieldAlert } from "lucide-react";
-import { useCloudStore } from "../../app/store";
+import { Download, GitBranch, Info, Layers, RotateCcw, Search, ShieldAlert } from "lucide-react";
+import { triggerBlobDownload, useCloudStore } from "../../app/store";
 import type { FindingData } from "../../shared/types/cloudTypes";
 import { EvidenceInspector } from "../inspector/EvidenceInspector";
 
@@ -24,7 +24,25 @@ const SEV_RANK: Record<string, number> = {
   INFO: 4,
 };
 
+const CLASS_RANK: Record<string, number> = {
+  CONFIRMED_IN_MODEL: 0,
+  POTENTIAL: 1,
+  INDETERMINATE: 2,
+};
+
+const CONF_RANK: Record<string, number> = {
+  HIGH: 0,
+  MEDIUM: 1,
+  LOW: 2,
+};
+
+function escapeCsvCell(raw: string): string {
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function FindingsExplorerView() {
+  const activeJob = useCloudStore((s) => s.activeJob);
   const activeBundle = useCloudStore((s) => s.activeBundle);
   const simulatedBundle = useCloudStore((s) => s.simulatedBundle);
   const viewMode = useCloudStore((s) => s.viewMode);
@@ -33,12 +51,14 @@ export function FindingsExplorerView() {
   const selectPath = useCloudStore((s) => s.selectPath);
   const selectNode = useCloudStore((s) => s.selectNode);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
+  const pushToast = useCloudStore((s) => s.pushToast);
 
   const [search, setSearch] = useState("");
   const [sevFilter, setSevFilter] = useState("ALL");
   const [classFilter, setClassFilter] = useState("ALL");
   const [engineFilter, setEngineFilter] = useState("ALL");
-  const [sortBy, setSortBy] = useState<"severity" | "rule_id">("severity");
+  const [sortBy, setSortBy] = useState<"severity" | "classification" | "confidence" | "resource" | "rule_id">("severity");
+  const [groupByClass, setGroupByClass] = useState(false);
 
   const bundle = viewMode === "simulated" && simulatedBundle ? simulatedBundle : activeBundle;
 
@@ -61,15 +81,81 @@ export function FindingsExplorerView() {
         q
           ? f.title.toLowerCase().includes(q) ||
             f.rule_id.toLowerCase().includes(q) ||
+            f.explanation.toLowerCase().includes(q) ||
             f.provenance.resource_address.toLowerCase().includes(q) ||
             f.affected_addresses.some((addr) => addr.toLowerCase().includes(q))
           : true,
       )
       .sort((a, b) => {
         if (sortBy === "rule_id") return a.rule_id.localeCompare(b.rule_id);
-        return (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9);
+        if (sortBy === "resource") {
+          return a.provenance.resource_address.localeCompare(b.provenance.resource_address);
+        }
+        if (sortBy === "classification") {
+          return (
+            (CLASS_RANK[a.classification] ?? 9) - (CLASS_RANK[b.classification] ?? 9) ||
+            (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9)
+          );
+        }
+        if (sortBy === "confidence") {
+          return (
+            (CONF_RANK[a.confidence] ?? 9) - (CONF_RANK[b.confidence] ?? 9) ||
+            (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9)
+          );
+        }
+        return (
+          (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
+          (CLASS_RANK[a.classification] ?? 9) - (CLASS_RANK[b.classification] ?? 9)
+        );
       });
   }, [bundle, search, sevFilter, classFilter, engineFilter, sortBy]);
+
+  const hasActiveFilter =
+    search.trim().length > 0 || sevFilter !== "ALL" || classFilter !== "ALL" || engineFilter !== "ALL";
+
+  function clearFilters(): void {
+    setSearch("");
+    setSevFilter("ALL");
+    setClassFilter("ALL");
+    setEngineFilter("ALL");
+  }
+
+  function exportFilteredCsv(): void {
+    const headers = [
+      "finding_id",
+      "engine",
+      "rule_id",
+      "severity",
+      "confidence",
+      "classification",
+      "title",
+      "resource_address",
+      "json_pointer",
+      "recommendation",
+    ];
+    const lines = [
+      headers.join(","),
+      ...filtered.map((f) =>
+        [
+          f.finding_id,
+          f.engine,
+          f.rule_id,
+          f.severity,
+          f.confidence,
+          f.classification,
+          f.title,
+          f.provenance.resource_address,
+          f.provenance.json_pointer,
+          f.recommendation,
+        ]
+          .map((v) => escapeCsvCell(String(v ?? "")))
+          .join(","),
+      ),
+    ];
+    const fname = `${activeJob?.upload_id ?? "blastgraph"}-findings.csv`;
+    triggerBlobDownload(fname, new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" }));
+    pushToast({ tone: "success", title: `Exported ${filtered.length} finding(s)`, detail: fname });
+  }
 
   if (!bundle) {
     return (
@@ -161,13 +247,52 @@ export function FindingsExplorerView() {
           ))}
         </select>
 
+        <select
+          aria-label="Sort findings"
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+          className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+        >
+          <option value="severity">Sort: Severity</option>
+          <option value="classification">Sort: Classification</option>
+          <option value="confidence">Sort: Confidence</option>
+          <option value="resource">Sort: Resource Address</option>
+          <option value="rule_id">Sort: Rule ID</option>
+        </select>
+
         <button
           type="button"
-          onClick={() => setSortBy(sortBy === "severity" ? "rule_id" : "severity")}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          onClick={() => setGroupByClass((g) => !g)}
+          aria-pressed={groupByClass}
+          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs font-medium ${
+            groupByClass
+              ? "border-cyan-500 bg-cyan-600 text-white"
+              : "border-slate-300 bg-white text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+          }`}
         >
-          <ArrowUpDown className="h-3.5 w-3.5" />
-          Sort: {sortBy === "severity" ? "Severity" : "Rule ID"}
+          <Layers className="h-3.5 w-3.5" />
+          Group
+        </button>
+
+        {hasActiveFilter && (
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+        )}
+
+        <button
+          type="button"
+          disabled={filtered.length === 0}
+          onClick={exportFilteredCsv}
+          className="inline-flex items-center gap-1 rounded-md border border-cyan-600/40 bg-white px-2.5 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-50 disabled:opacity-50 dark:bg-slate-800 dark:text-cyan-300 dark:hover:bg-cyan-950/35"
+        >
+          <Download className="h-3.5 w-3.5" />
+          Export CSV
         </button>
       </div>
 
@@ -175,90 +300,118 @@ export function FindingsExplorerView() {
         <div className="space-y-2 xl:col-span-2">
           {filtered.length === 0 ? (
             <div className="rounded-lg border border-slate-300 bg-white p-6 text-center text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-              No findings match current filter criteria.
-            </div>
-          ) : (
-            filtered.map((f) => {
-              const pathCtx = getFindingPathContext(f);
-              const pid = typeof f.evidence?.path_id === "string" ? f.evidence.path_id : null;
-              const matchedNode = bundle.report.graph.nodes.find(
-                (n) =>
-                  n.resource_address === f.provenance.resource_address ||
-                  f.affected_addresses.includes(n.resource_address),
-              );
-              const canJumpToGraph = Boolean(pid || matchedNode);
-
-              return (
-                <div
-                  key={f.finding_id}
-                  className={`rounded-lg border p-3.5 transition-colors ${
-                    selectedFindingId === f.finding_id
-                      ? "border-cyan-500 bg-cyan-500/10"
-                      : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/50"
-                  }`}
+              <p>No findings match current filter criteria.</p>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="mt-3 rounded-md border border-cyan-600/40 px-3 py-1 text-xs font-semibold text-cyan-700 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-950/30"
                 >
-                  <button
-                    type="button"
-                    onClick={() => selectFinding(f.finding_id)}
-                    className="w-full text-left"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span
-                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                            f.severity === "CRITICAL"
-                              ? "bg-rose-500/20 text-rose-800 dark:text-rose-200"
-                              : f.severity === "HIGH"
-                                ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
-                                : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
-                          }`}
-                        >
-                          {f.severity}
-                        </span>
-                        <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                          {f.rule_id}
-                        </span>
-                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                          {f.finding_id} · {f.confidence} conf.
-                        </span>
-                      </div>
-                      <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-                        {f.classification}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      {f.title}
-                    </div>
-                    {pathCtx && (
-                      <div className="mt-1 font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
-                        {pathCtx}
-                      </div>
-                    )}
-                    <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                      {f.provenance.resource_address} · {f.provenance.json_pointer}
-                    </div>
-                  </button>
-                  {canJumpToGraph && (
-                    <div className="mt-2 flex justify-end border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                  Clear All Filters
+                </button>
+              )}
+            </div>
+          ) : (() => {
+            const groups = groupByClass
+              ? (["CONFIRMED_IN_MODEL", "POTENTIAL", "INDETERMINATE"] as const)
+                  .map((cls) => ({
+                    label: cls,
+                    items: filtered.filter((f) => f.classification === cls),
+                  }))
+                  .filter((g) => g.items.length > 0)
+              : [{ label: null, items: filtered }];
+
+            return groups.map((grp) => (
+              <div key={grp.label ?? "flat"} className="space-y-2">
+                {grp.label && (
+                  <div className="flex items-center justify-between rounded bg-slate-100 px-3 py-1 font-mono text-[11px] font-bold text-slate-700 dark:bg-slate-800/80 dark:text-slate-200">
+                    <span>{grp.label}</span>
+                    <span>{grp.items.length}</span>
+                  </div>
+                )}
+                {grp.items.map((f) => {
+                  const pathCtx = getFindingPathContext(f);
+                  const pid = typeof f.evidence?.path_id === "string" ? f.evidence.path_id : null;
+                  const matchedNode = bundle.report.graph.nodes.find(
+                    (n) =>
+                      n.resource_address === f.provenance.resource_address ||
+                      f.affected_addresses.includes(n.resource_address),
+                  );
+                  const canJumpToGraph = Boolean(pid || matchedNode);
+
+                  return (
+                    <div
+                      key={f.finding_id}
+                      className={`rounded-lg border p-3.5 transition-colors ${
+                        selectedFindingId === f.finding_id
+                          ? "border-cyan-500 bg-cyan-500/10"
+                          : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/50"
+                      }`}
+                    >
                       <button
                         type="button"
-                        onClick={() => {
-                          selectFinding(f.finding_id);
-                          if (pid) selectPath(pid);
-                          if (matchedNode) selectNode(matchedNode.id);
-                          setActiveSection("graph");
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-cyan-600/40 px-2 py-0.5 text-[11px] font-medium text-cyan-800 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-950/35"
+                        onClick={() => selectFinding(f.finding_id)}
+                        className="w-full text-left"
                       >
-                        <GitBranch className="h-3 w-3" />
-                        Inspect in Attack Graph
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                f.severity === "CRITICAL"
+                                  ? "bg-rose-500/20 text-rose-800 dark:text-rose-200"
+                                  : f.severity === "HIGH"
+                                    ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
+                                    : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                              }`}
+                            >
+                              {f.severity}
+                            </span>
+                            <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                              {f.rule_id}
+                            </span>
+                            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              {f.finding_id} · {f.confidence} conf.
+                            </span>
+                          </div>
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                            {f.classification}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {f.title}
+                        </div>
+                        {pathCtx && (
+                          <div className="mt-1 font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
+                            {pathCtx}
+                          </div>
+                        )}
+                        <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                          {f.provenance.resource_address} · {f.provenance.json_pointer}
+                        </div>
                       </button>
+                      {canJumpToGraph && (
+                        <div className="mt-2 flex justify-end border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectFinding(f.finding_id);
+                              if (pid) selectPath(pid);
+                              if (matchedNode) selectNode(matchedNode.id);
+                              setActiveSection("graph");
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-cyan-600/40 px-2 py-0.5 text-[11px] font-medium text-cyan-800 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-950/35"
+                          >
+                            <GitBranch className="h-3 w-3" />
+                            Inspect in Attack Graph
+                          </button>
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })
-          )}
+                  );
+                })}
+              </div>
+            ));
+          })()}
         </div>
 
         <EvidenceInspector bundle={bundle} />

@@ -4,7 +4,7 @@ import { useCloudStore } from "../../app/store";
 
 interface PaletteItem {
   id: string;
-  category: "Action" | "Section" | "Attack Path" | "Node" | "Finding";
+  category: "Action" | "Section" | "Attack Path" | "Node" | "Finding" | "Control" | "Job";
   title: string;
   subtitle: string;
   run: () => void;
@@ -18,10 +18,12 @@ export function CommandPaletteModal({
   onClose: () => void;
 }) {
   const activeBundle = useCloudStore((s) => s.activeBundle);
+  const jobs = useCloudStore((s) => s.jobs);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
   const selectPath = useCloudStore((s) => s.selectPath);
   const selectNode = useCloudStore((s) => s.selectNode);
   const selectFinding = useCloudStore((s) => s.selectFinding);
+  const openJob = useCloudStore((s) => s.openJob);
   const toggleTheme = useCloudStore((s) => s.toggleTheme);
   const runSimulation = useCloudStore((s) => s.runSimulation);
   const exportActiveArtifact = useCloudStore((s) => s.exportActiveArtifact);
@@ -183,6 +185,26 @@ export function CommandPaletteModal({
           },
         });
       }
+
+      for (const c of activeBundle.report.remediation?.candidates ?? []) {
+        list.push({
+          id: `ctrl-${c.control_id}`,
+          category: "Control",
+          title: `${c.control_id} · ${c.title}`,
+          subtitle: `${c.target_resource} · Breaks ${c.covered_path_ids.length} path(s) · Cost ${c.cost_weight}`,
+          run: () => setActiveSection("remediation"),
+        });
+      }
+    }
+
+    for (const j of jobs.slice(0, 20)) {
+      list.push({
+        id: `job-${j.upload_id}`,
+        category: "Job",
+        title: j.filename,
+        subtitle: `${j.state} · ${j.summary?.total_findings ?? 0} findings · ${j.upload_id.slice(0, 8)}…`,
+        run: () => void openJob(j),
+      });
     }
 
     const q = query.trim().toLowerCase();
@@ -196,12 +218,14 @@ export function CommandPaletteModal({
       : list.slice(0, 14);
   }, [
     activeBundle,
+    jobs,
     query,
     toggleTheme,
     setActiveSection,
     selectPath,
     selectNode,
     selectFinding,
+    openJob,
     runSimulation,
     exportActiveArtifact,
   ]);
@@ -249,7 +273,7 @@ export function CommandPaletteModal({
               setQuery(e.target.value);
               setCursor(0);
             }}
-            placeholder="Jump to node, attack path, finding, view, or command..."
+            placeholder="Jump to node, path, finding, control, job, or command..."
             className="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none dark:text-slate-100"
           />
           <button

@@ -76,6 +76,8 @@ function InnerEmbeddedAttackGraphCanvas({
   const [graphDisplayMode, setGraphDisplayMode] = useState<"canvas" | "table">("canvas");
   const [searchTerm, setSearchTerm] = useState("");
   const [chokeOnly, setChokeOnly] = useState(false);
+  const [nodeSortBy, setNodeSortBy] = useState<"critical" | "address" | "type">("critical");
+  const [edgeSortBy, setEdgeSortBy] = useState<"class" | "source" | "relation">("class");
   const [rfNodes, setRfNodes] = useState<Node[]>([]);
   const [rfEdges, setRfEdges] = useState<Edge[]>([]);
 
@@ -249,22 +251,35 @@ function InnerEmbeddedAttackGraphCanvas({
   const baseNodes = activeBundle.report.graph.nodes;
   const baseEdges = activeBundle.report.graph.edges;
   const q = searchTerm.trim().toLowerCase();
-  const filteredTableNodes = q
+  const filteredTableNodes = (q
     ? baseNodes.filter(
         (n) =>
           n.label.toLowerCase().includes(q) ||
           n.resource_address.toLowerCase().includes(q) ||
           n.resource_type.toLowerCase().includes(q),
       )
-    : baseNodes;
-  const filteredTableEdges = q
+    : [...baseNodes]
+  ).sort((a, b) => {
+    if (nodeSortBy === "address") return a.resource_address.localeCompare(b.resource_address);
+    if (nodeSortBy === "type") return a.node_type.localeCompare(b.node_type);
+    const aRank = a.is_critical ? 0 : a.is_entry ? 1 : 2;
+    const bRank = b.is_critical ? 0 : b.is_entry ? 1 : 2;
+    return aRank - bRank || a.resource_address.localeCompare(b.resource_address);
+  });
+  const classRank = (c: string) => (c === "CONFIRMED_IN_MODEL" ? 0 : c === "POTENTIAL" ? 1 : 2);
+  const filteredTableEdges = (q
     ? baseEdges.filter(
         (e) =>
           e.source_id.toLowerCase().includes(q) ||
           e.target_id.toLowerCase().includes(q) ||
           e.evidence_summary.toLowerCase().includes(q),
       )
-    : baseEdges;
+    : [...baseEdges]
+  ).sort((a, b) => {
+    if (edgeSortBy === "source") return a.source_id.localeCompare(b.source_id);
+    if (edgeSortBy === "relation") return a.relation_type.localeCompare(b.relation_type);
+    return classRank(a.classification) - classRank(b.classification) || a.source_id.localeCompare(b.source_id);
+  });
 
   return (
     <div className="space-y-3">
@@ -454,9 +469,21 @@ function InnerEmbeddedAttackGraphCanvas({
         </div>
       ) : (
         <div className="obsidian-panel space-y-4 rounded-lg border p-4">
-          <h2 className="text-xs font-semibold tracking-wider text-slate-700 uppercase dark:text-slate-200">
-            Graph Nodes ({filteredTableNodes.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold tracking-wider text-slate-700 uppercase dark:text-slate-200">
+              Graph Nodes ({filteredTableNodes.length})
+            </h2>
+            <select
+              aria-label="Sort graph nodes"
+              value={nodeSortBy}
+              onChange={(e) => setNodeSortBy(e.target.value as typeof nodeSortBy)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="critical">Sort: Criticality</option>
+              <option value="address">Sort: Resource Address</option>
+              <option value="type">Sort: Node Type</option>
+            </select>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300">
@@ -497,9 +524,21 @@ function InnerEmbeddedAttackGraphCanvas({
             </table>
           </div>
 
-          <h2 className="pt-2 text-xs font-semibold tracking-wider text-slate-700 uppercase dark:text-slate-200">
-            Reachability Edges ({filteredTableEdges.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <h2 className="text-xs font-semibold tracking-wider text-slate-700 uppercase dark:text-slate-200">
+              Reachability Edges ({filteredTableEdges.length})
+            </h2>
+            <select
+              aria-label="Sort graph edges"
+              value={edgeSortBy}
+              onChange={(e) => setEdgeSortBy(e.target.value as typeof edgeSortBy)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-800 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            >
+              <option value="class">Sort: Classification</option>
+              <option value="source">Sort: Source Node</option>
+              <option value="relation">Sort: Relation Type</option>
+            </select>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300">

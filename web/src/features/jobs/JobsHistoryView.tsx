@@ -26,10 +26,24 @@ export function JobsHistoryView() {
   const pushToast = useCloudStore((s) => s.pushToast);
 
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [jobSortBy, setJobSortBy] = useState<"newest" | "confirmed" | "findings" | "filename">("newest");
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
   const canCleanup = !requireAuth || operator?.role === "ADMIN";
 
-  async function quickExport(job: CloudJobRecord, fmt: "json" | "html"): Promise<void> {
+  const sortedJobs = [...jobs].sort((a, b) => {
+    if (jobSortBy === "confirmed") {
+      return (b.summary?.confirmed_path_count ?? 0) - (a.summary?.confirmed_path_count ?? 0);
+    }
+    if (jobSortBy === "findings") {
+      return (b.summary?.total_findings ?? 0) - (a.summary?.total_findings ?? 0);
+    }
+    if (jobSortBy === "filename") {
+      return a.filename.localeCompare(b.filename);
+    }
+    return b.created_at - a.created_at;
+  });
+
+  async function quickExport(job: CloudJobRecord, fmt: "json" | "html" | "manifest"): Promise<void> {
     setDownloadingId(job.upload_id);
     try {
       const f = await cloudRuntime.downloadJobArtifact(job.upload_id, fmt, authToken);
@@ -164,6 +178,17 @@ export function JobsHistoryView() {
               </option>
             ))}
           </select>
+          <select
+            aria-label="Sort persisted jobs"
+            value={jobSortBy}
+            onChange={(e) => setJobSortBy(e.target.value as typeof jobSortBy)}
+            className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          >
+            <option value="newest">Sort: Newest</option>
+            <option value="confirmed">Sort: Confirmed Paths</option>
+            <option value="findings">Sort: Findings Count</option>
+            <option value="filename">Sort: Filename (A-Z)</option>
+          </select>
           <button
             type="button"
             onClick={() => void refreshWorkspaceData()}
@@ -188,14 +213,14 @@ export function JobsHistoryView() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-            {jobs.length === 0 ? (
+            {sortedJobs.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-8 text-center text-slate-600 dark:text-slate-300">
                   No matching jobs found.
                 </td>
               </tr>
             ) : (
-              jobs.map((job) => (
+              sortedJobs.map((job) => (
                 <tr
                   key={job.upload_id}
                   className={
@@ -274,6 +299,15 @@ export function JobsHistoryView() {
                             <Download className="h-3 w-3" />
                             JSON
                           </button>
+                          <button
+                            type="button"
+                            disabled={downloadingId === job.upload_id}
+                            onClick={() => void quickExport(job, "manifest")}
+                            className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:text-slate-100 dark:hover:bg-slate-700"
+                          >
+                            <Download className="h-3 w-3" />
+                            Manifest
+                          </button>
                         </>
                       )}
                     </div>
@@ -287,7 +321,7 @@ export function JobsHistoryView() {
 
       {/* Mobile Cards */}
       <div className="space-y-3 md:hidden">
-        {jobs.map((job) => (
+        {sortedJobs.map((job) => (
           <div
             key={job.upload_id}
             className="rounded-lg border border-slate-300 bg-white p-3.5 dark:border-slate-700 dark:bg-slate-900"

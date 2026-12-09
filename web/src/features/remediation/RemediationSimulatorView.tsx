@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { CheckSquare, Code2, Info, Play, RotateCcw, SlidersHorizontal, Square } from "lucide-react";
-import { useCloudStore } from "../../app/store";
+import { useMemo, useState } from "react";
+import { CheckSquare, Code2, Copy, Download, Info, Play, RotateCcw, Search, SlidersHorizontal, Square } from "lucide-react";
+import { triggerBlobDownload, useCloudStore } from "../../app/store";
 import { ExecutiveVerdictBanner } from "../../shared/components/ObsidianPrimitives";
 import { EmbeddedAttackGraphCanvas } from "../graph/AttackGraphView";
 
@@ -14,8 +14,11 @@ export function RemediationSimulatorView() {
   const busyAction = useCloudStore((s) => s.busyAction);
   const runSimulation = useCloudStore((s) => s.runSimulation);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
+  const pushToast = useCloudStore((s) => s.pushToast);
 
   const [expandedPatchId, setExpandedPatchId] = useState<string | null>(null);
+  const [controlQuery, setControlQuery] = useState("");
+  const [controlSort, setControlSort] = useState<"paths" | "cost" | "active" | "id">("paths");
 
   if (!activeBundle) {
     return (
@@ -71,6 +74,49 @@ export function RemediationSimulatorView() {
   }
 
   const effectiveBundle = simulatedBundle ?? activeBundle;
+
+  const visibleCandidates = useMemo(() => {
+    const q = controlQuery.trim().toLowerCase();
+    return candidates
+      .filter((c) =>
+        q
+          ? c.control_id.toLowerCase().includes(q) ||
+            c.title.toLowerCase().includes(q) ||
+            c.target_resource.toLowerCase().includes(q) ||
+            c.control_type.toLowerCase().includes(q) ||
+            c.covered_path_ids.some((pid) => pid.toLowerCase().includes(q))
+          : true,
+      )
+      .sort((a, b) => {
+        if (controlSort === "cost") return a.cost_weight - b.cost_weight || b.covered_path_ids.length - a.covered_path_ids.length;
+        if (controlSort === "id") return a.control_id.localeCompare(b.control_id);
+        if (controlSort === "active") {
+          const aSel = selectedControlIds.includes(a.control_id) ? 0 : 1;
+          const bSel = selectedControlIds.includes(b.control_id) ? 0 : 1;
+          return aSel - bSel || b.covered_path_ids.length - a.covered_path_ids.length;
+        }
+        return b.covered_path_ids.length - a.covered_path_ids.length || a.cost_weight - b.cost_weight;
+      });
+  }, [candidates, controlQuery, controlSort, selectedControlIds]);
+
+  function exportRemediationPlan(): void {
+    const payload = {
+      schema: "blastgraph-remediation-plan-v1",
+      simulation_only: true,
+      source_file: activeJob?.filename ?? "plan.json",
+      solver_status: displaySolverStatus,
+      total_cost: activeRem.total_cost,
+      confirmed_paths_before: beforePaths,
+      confirmed_paths_after: afterPaths,
+      selected_control_ids: selectedControlIds,
+      broken_path_ids: activeRem.broken_path_ids,
+      residual_path_ids: activeRem.residual_path_ids,
+      selected_controls: candidates.filter((c) => selectedControlIds.includes(c.control_id)),
+    };
+    const fname = `${activeJob?.upload_id ?? "blastgraph"}-remediation-plan.json`;
+    triggerBlobDownload(fname, new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }));
+    pushToast({ tone: "success", title: `Exported ${fname}`, detail: `${selectedControlIds.length} active control(s) saved.` });
+  }
 
   return (
     <div className="space-y-4">
@@ -132,6 +178,14 @@ export function RemediationSimulatorView() {
             <Play className="h-3.5 w-3.5" />
             Re-Run Simulation
           </button>
+          <button
+            type="button"
+            onClick={exportRemediationPlan}
+            className="obsidian-card inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Fixes
+          </button>
         </div>
       </div>
 
@@ -145,12 +199,44 @@ export function RemediationSimulatorView() {
             </span>
           </div>
 
-          {candidates.length === 0 ? (
+          {candidates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 px-0.5">
+              <div className="relative min-w-[150px] flex-1">
+                <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-500" />
+                <label htmlFor="rem-control-search" className="sr-only">
+                  Filter candidate controls
+                </label>
+                <input
+                  id="rem-control-search"
+                  type="text"
+                  value={controlQuery}
+                  onChange={(e) => setControlQuery(e.target.value)}
+                  placeholder="Filter controls, path, resource..."
+                  className="w-full rounded-md border border-slate-300 bg-white py-1 pr-2.5 pl-8 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <select
+                aria-label="Sort remediation controls"
+                value={controlSort}
+                onChange={(e) => setControlSort(e.target.value as typeof controlSort)}
+                className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="paths">Sort: Most Paths Broken</option>
+                <option value="cost">Sort: Lowest Cost</option>
+                <option value="active">Sort: Active First</option>
+                <option value="id">Sort: Control ID</option>
+              </select>
+            </div>
+          )}
+
+          {visibleCandidates.length === 0 ? (
             <div className="obsidian-panel rounded-lg border p-6 text-center text-xs text-slate-600 dark:text-slate-300">
-              Zero remediation candidates required for this modeled baseline.
+              {candidates.length === 0
+                ? "Zero remediation candidates required for this modeled baseline."
+                : "No remediation controls match your search query."}
             </div>
           ) : (
-            candidates.map((cand) => {
+            visibleCandidates.map((cand) => {
               const isSelected = selectedControlIds.includes(cand.control_id);
               const hasCoveredPaths = cand.covered_path_ids.length > 0;
               const disabled = !canSimulate || !hasCoveredPaths || busyAction !== null;
@@ -211,9 +297,26 @@ export function RemediationSimulatorView() {
                   </div>
 
                   {patchOpen && (
-                    <pre className="obsidian-code mt-2 max-h-40 overflow-auto rounded p-2.5 font-mono text-[10px]">
-                      {JSON.stringify(cand.simulated_patch, null, 2)}
-                    </pre>
+                    <div className="mt-2 space-y-1.5">
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = JSON.stringify(cand.simulated_patch, null, 2);
+                            void navigator.clipboard?.writeText(txt).then(() =>
+                              pushToast({ tone: "success", title: `Copied ${cand.control_id} patch` }),
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                        >
+                          <Copy className="h-3 w-3" />
+                          Copy Patch JSON
+                        </button>
+                      </div>
+                      <pre className="obsidian-code max-h-40 overflow-auto rounded p-2.5 font-mono text-[10px]">
+                        {JSON.stringify(cand.simulated_patch, null, 2)}
+                      </pre>
+                    </div>
                   )}
 
                   {!hasCoveredPaths && (
