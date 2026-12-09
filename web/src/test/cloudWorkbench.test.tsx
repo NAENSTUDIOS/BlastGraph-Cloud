@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { useCloudStore } from "../app/store";
+import { inspectUploadedPdf } from "../shared/utils/pdfPlanExtractor";
 
 const SAMPLE_BUNDLE = {
   report: {
@@ -438,5 +439,38 @@ describe("BlastGraph Cloud Browser-Native Persistence & Adapters", () => {
     const restored = await repo.importWorkspaceBackup(backup);
     expect(restored.importedJobs).toBe(1);
     expect((await repo.listJobs()).length).toBe(1);
+  });
+
+  it("accepts PDF plan upload in Cloud UI and extracts embedded Terraform JSON cleanly", async () => {
+    const tfJson = JSON.stringify({
+      format_version: "1.2",
+      terraform_version: "1.9.5",
+      resource_changes: [
+        { address: "aws_db_instance.core_rds", type: "aws_db_instance", change: { actions: ["create"], after: {} } },
+      ],
+    });
+    const escaped = tfJson.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+    const streamBody = `BT (${escaped}) Tj ET`;
+    const pdfBytes = new TextEncoder().encode(
+      `%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Length ${streamBody.length} >>\nstream\n${streamBody}\nendstream\n%%EOF`,
+    );
+
+    const extracted = await inspectUploadedPdf("cloud_plan.pdf", pdfBytes);
+    expect(extracted.kind).toBe("terraform_plan_json");
+    expect(extracted.jsonText).toContain("aws_db_instance.core_rds");
+
+    useCloudStore.setState({
+      activeSection: "intake",
+      backendMode: "browser-native",
+      requireAuth: false,
+      operator: { operator_id: "default-local", role: "ADMIN", auth_method: "LOCAL", mode: "OFFLINE" },
+    });
+    render(<App />);
+    const input = document.getElementById("cloud-plan-file") as HTMLInputElement;
+    expect(input.accept).toContain(".pdf");
+    const file = new File([pdfBytes], "cloud_plan.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => pdfBytes.buffer });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(/Loaded: cloud_plan\.pdf/i)).toBeInTheDocument();
   });
 });

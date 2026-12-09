@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   FileJson,
+  FileText,
   FileWarning,
   Lock,
   Play,
@@ -16,6 +17,11 @@ import { CloudApiError } from "../../api/cloudApi";
 import { cloudRuntime } from "../../services/runtimeBackend";
 import { useCloudStore } from "../../app/store";
 import type { PreflightResult } from "../../shared/types/cloudTypes";
+import {
+  inspectUploadedPdf,
+  MAX_PDF_INPUT_BYTES,
+  type PdfInspectionResult,
+} from "../../shared/utils/pdfPlanExtractor";
 
 const SAMPLE_SCENARIOS = [
   { id: "scenario_1_bastion_to_rds.json", label: "Scenario 1: Bastion → Private RDS" },
@@ -45,6 +51,7 @@ export function IntakeUploadView() {
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pdfInspection, setPdfInspection] = useState<PdfInspectionResult | null>(null);
 
   const isAuditor = requireAuth && operator?.role === "AUDITOR";
   const needsLogin = requireAuth && !operator;
@@ -52,13 +59,71 @@ export function IntakeUploadView() {
   async function handlePlanFile(file: File): Promise<void> {
     setErrorMsg(null);
     setPreflight(null);
-    if (!file.name.toLowerCase().endsWith(".json")) {
-      const msg = `Unsupported file '${file.name}'. Upload a Terraform plan JSON (.json) export.`;
+    setPdfInspection(null);
+
+    const lower = file.name.toLowerCase();
+    const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
+    const isJson = lower.endsWith(".json") || (file.type && file.type.includes("json"));
+
+    if (!isPdf && !isJson) {
+      const msg = `Unsupported file '${file.name}'. Upload a Terraform plan JSON (.json) or PDF (.pdf) file.`;
       setErrorMsg(msg);
       pushToast({ tone: "error", title: "Invalid file format", detail: msg });
       return;
     }
-    const text = await file.text();
+
+    if (file.size <= 0) {
+      const msg = `File '${file.name}' is empty (0 bytes).`;
+      setErrorMsg(msg);
+      pushToast({ tone: "error", title: "Empty file", detail: msg });
+      return;
+    }
+
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const hasPdfMagic =
+      buf.length >= 5 &&
+      buf[0] === 0x25 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x44 &&
+      buf[3] === 0x46 &&
+      buf[4] === 0x2d;
+
+    if (isPdf || hasPdfMagic) {
+      if (buf.byteLength > MAX_PDF_INPUT_BYTES) {
+        const msg = `PDF '${file.name}' (${buf.byteLength.toLocaleString()} bytes) exceeds 10 MiB limit.`;
+        setErrorMsg(msg);
+        pushToast({ tone: "error", title: "File too large", detail: msg });
+        return;
+      }
+      try {
+        const res = await inspectUploadedPdf(file.name, buf);
+        setPdfInspection(res);
+        if (res.kind === "terraform_plan_json" && res.jsonText) {
+          setPlanName(file.name);
+          setPlanText(res.jsonText);
+          pushToast({
+            tone: "success",
+            title: `Extracted Terraform JSON from ${file.name}`,
+            detail: `${res.jsonText.length.toLocaleString()} chars (${res.pageCount} page(s)) ready for preflight & analysis.`,
+          });
+        } else {
+          setPlanName(file.name);
+          setPlanText("");
+          pushToast({
+            tone: "info",
+            title: `Inspected PDF ${file.name}`,
+            detail: `${res.pageCount} page(s), ${res.detectedResources.length} AWS resource ref(s) scanned.`,
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to inspect PDF file.";
+        setErrorMsg(msg);
+        pushToast({ tone: "error", title: "PDF inspection failed", detail: msg });
+      }
+      return;
+    }
+
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
     setPlanName(file.name);
     setPlanText(text);
     pushToast({ tone: "info", title: `Loaded ${file.name}`, detail: `${file.size} bytes ready for preflight.` });
@@ -227,22 +292,23 @@ export function IntakeUploadView() {
           >
             <UploadCloud className="mx-auto h-8 w-8 text-cyan-600 dark:text-cyan-400" />
             <div className="mt-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Drop <code className="font-mono">terraform show -json</code> Plan Here
+              Drop <code className="font-mono">terraform show -json</code> or <code className="font-mono">.pdf</code> Plan Here
             </div>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-              Validates size, nesting depth, resource budget, and secret markers locally.
+              Accepts <code className="font-mono">.json</code> (max 5 MiB) or{" "}
+              <code className="font-mono">.pdf</code> (max 10 MiB); extracts embedded Terraform plan JSON locally.
             </p>
             <label
               htmlFor="cloud-plan-file"
               className="mt-4 inline-flex cursor-pointer items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-100 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
             >
               <FileJson className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />
-              Select Plan JSON File
+              Select Plan File (.json / .pdf)
             </label>
             <input
               id="cloud-plan-file"
               type="file"
-              accept=".json,application/json"
+              accept=".json,.pdf,application/json,application/pdf"
               className="sr-only"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -336,6 +402,54 @@ export function IntakeUploadView() {
               </button>
             )}
           </div>
+
+          {pdfInspection && pdfInspection.kind !== "terraform_plan_json" && (
+            <div
+              aria-label="Uploaded PDF document inspection"
+              className="space-y-2 rounded-md border border-sky-500/50 bg-sky-50/70 p-3 text-xs dark:border-sky-500/40 dark:bg-slate-950"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sky-900 dark:text-sky-200">
+                  <FileText className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  PDF Inspected: {pdfInspection.filename}
+                </span>
+                <span className="rounded border border-sky-600/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-sky-800 dark:text-sky-300">
+                  {pdfInspection.kind === "blastgraph_report_json"
+                    ? "EMBEDDED_REPORT_JSON"
+                    : "PDF_TEXT_INSPECTED"}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                <div>PDF v{pdfInspection.pdfVersion}</div>
+                <div>Pages: {pdfInspection.pageCount}</div>
+                <div>Streams: {pdfInspection.decodedStreamCount}/{pdfInspection.streamCount}</div>
+              </div>
+              <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
+                <span className="rounded bg-slate-200 px-2 py-0.5 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  AWS refs: {pdfInspection.detectedResources.length}
+                </span>
+                <span className="rounded bg-slate-200 px-2 py-0.5 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  CIDRs: {pdfInspection.detectedCidrs.length}
+                </span>
+                <span className="rounded bg-slate-200 px-2 py-0.5 text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                  IAM signals: {pdfInspection.detectedIamSignals.length}
+                </span>
+              </div>
+              {pdfInspection.detectedResources.length > 0 && (
+                <div className="font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
+                  Detected resources: {pdfInspection.detectedResources.slice(0, 8).join(", ")}
+                </div>
+              )}
+              <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                Readable PDF text inspected without an embedded <code className="font-mono">terraform show -json</code> payload. Engines 1–7 require structured Terraform plan JSON to model attack paths honestly.
+              </p>
+              {pdfInspection.extractedText && (
+                <pre className="max-h-32 overflow-auto rounded border border-slate-300 bg-white p-2 font-mono text-[10px] text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                  {pdfInspection.extractedText.slice(0, 2000)}
+                </pre>
+              )}
+            </div>
+          )}
 
           {preflight && (
             <div className="rounded-md border border-slate-300 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-950">

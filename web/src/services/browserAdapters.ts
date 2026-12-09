@@ -10,6 +10,7 @@ import type {
   PreflightResult,
 } from "../shared/types/cloudTypes";
 import { cloudPyodideClient } from "../worker/pyodideClient";
+import { inspectUploadedPdf, MAX_PDF_INPUT_BYTES } from "../shared/utils/pdfPlanExtractor";
 import type {
   AlertNotifier,
   JobExecutor,
@@ -32,13 +33,26 @@ export class BrowserPlanReader implements PlanReader {
   constructor(private readonly executor: JobExecutor) {}
 
   async readAndValidateSyntax(file: File): Promise<{ filename: string; rawBytes: Uint8Array }> {
-    if (!file.name.toLowerCase().endsWith(".json")) {
-      throw new Error(`Unsupported file '${file.name}'. Expected a Terraform plan .json file.`);
+    const lower = file.name.toLowerCase();
+    const isPdf = lower.endsWith(".pdf") || file.type === "application/pdf";
+    const isJson = lower.endsWith(".json") || (file.type && file.type.includes("json"));
+    if (!isPdf && !isJson) {
+      throw new Error(`Unsupported file '${file.name}'. Expected a Terraform plan (.json) or PDF (.pdf).`);
     }
-    if (file.size <= 0 || file.size > 5 * 1024 * 1024) {
-      throw new Error(`Plan file size (${file.size} bytes) outside allowed 1B..5MiB bounds.`);
+    const maxCap = isPdf ? MAX_PDF_INPUT_BYTES : 5 * 1024 * 1024;
+    if (file.size <= 0 || file.size > maxCap) {
+      throw new Error(`Plan file size (${file.size} bytes) outside allowed 1B..${isPdf ? "10MiB" : "5MiB"} bounds.`);
     }
     const rawBytes = new Uint8Array(await file.arrayBuffer());
+    if (isPdf) {
+      const pdfRes = await inspectUploadedPdf(file.name, rawBytes);
+      if (pdfRes.kind !== "terraform_plan_json" || !pdfRes.jsonBytes) {
+        throw new Error(
+          `PDF '${file.name}' does not contain an embedded terraform show -json payload.`,
+        );
+      }
+      return { filename: file.name, rawBytes: pdfRes.jsonBytes };
+    }
     return { filename: file.name, rawBytes };
   }
 
