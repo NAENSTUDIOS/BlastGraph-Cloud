@@ -94,6 +94,27 @@ export function validateManifestSchema(obj: unknown): obj is ManifestDocument {
   );
 }
 
+/**
+ * Returns true if raw UTF-8 JSON represents an exported BlastGraph report
+ * (standalone report.json or wrapped { report, manifest } bundle) rather than a Terraform plan.
+ */
+export function isExternalReportJsonText(rawText: string): boolean {
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== "object") return false;
+    if (validateReportSchema(parsed)) return true;
+    if (
+      "report" in (parsed as Record<string, unknown>) &&
+      validateReportSchema((parsed as Record<string, unknown>).report)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function verifyExternalReportImport(
   reportBytes: Uint8Array,
   manifestBytes?: Uint8Array | null,

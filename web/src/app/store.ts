@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { cloudRuntime, type RuntimeBackendMode } from "../services/runtimeBackend";
 import { buildBrowserCloudHtmlReport } from "../services/browserHtmlExporter";
 import type { PersistedBackupBundle } from "../services/contracts";
+import { SAMPLE_SYNTHETIC_TELEMETRY } from "../shared/constants/corePinned";
 import { verifyExternalReportImport } from "../shared/utils/reportVerification";
 import type {
   AnalysisBundle,
@@ -43,6 +44,7 @@ export interface ToastNotice {
 }
 
 const SESSION_TOKEN_KEY = "blastgraph_cloud_session_token";
+const AUTO_DEMO_SKIP_KEY = "blastgraph_skip_auto_demo";
 
 function readInitialToken(): string | null {
   try {
@@ -95,6 +97,8 @@ interface CloudWorkbenchState {
   bootstrapping: boolean;
   busyAction: string | null;
   lastError: string | null;
+  autoDemoRunning: boolean;
+  autoDemoNotice: string | null;
 
   dashboardMetrics: CloudDashboardMetrics | null;
   recentJobs: CloudJobRecord[];
@@ -133,6 +137,13 @@ interface CloudWorkbenchState {
 
   bootstrap: () => Promise<void>;
   refreshWorkspaceData: () => Promise<void>;
+  runAutoBaselineDemo: () => Promise<void>;
+  submitAndOpenPlan: (params: {
+    planText: string;
+    filename: string;
+    telemetryText?: string | null;
+    targetSection?: CloudSection | null;
+  }) => Promise<boolean>;
   signIn: (operatorId: string, password: string) => Promise<boolean>;
   signOut: () => Promise<void>;
   pushLiveStage: (ev: JobStageEvent) => void;
@@ -180,6 +191,8 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
     bootstrapping: true,
     busyAction: null,
     lastError: null,
+    autoDemoRunning: false,
+    autoDemoNotice: null,
 
     dashboardMetrics: null,
     recentJobs: [],
@@ -275,10 +288,115 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
           authToken: boot.validToken ? token : null,
         });
         await get().refreshWorkspaceData();
+        if (!get().activeBundle) {
+          const latestCompleted =
+            get().jobs.find((j) => j.state === "COMPLETED") ??
+            get().recentJobs.find((j) => j.state === "COMPLETED");
+          if (latestCompleted) {
+            try {
+              const { bundle } = await cloudRuntime.fetchJobReport(
+                latestCompleted.upload_id,
+                get().authToken,
+              );
+              if (!get().activeBundle) {
+                get().applyCompletedJobResult(latestCompleted, bundle);
+              }
+            } catch {
+              // Ignore passive hydration failure; manual inspect remains available
+            }
+          } else if (
+            boot.backendMode === "browser-native" &&
+            !boot.requireAuth &&
+            typeof Worker !== "undefined" &&
+            window.sessionStorage?.getItem(AUTO_DEMO_SKIP_KEY) !== "1"
+          ) {
+            void get().runAutoBaselineDemo();
+          }
+        }
       } catch (err) {
         set({ lastError: err instanceof Error ? err.message : String(err) });
       } finally {
         set({ bootstrapping: false });
+      }
+    },
+
+    runAutoBaselineDemo: async () => {
+      if (get().autoDemoRunning) return;
+      set({
+        autoDemoRunning: true,
+        autoDemoNotice:
+          "Booting Pyodide WASM engine & auto-analyzing bundled baseline (scenario_1_bastion_to_rds.json)...",
+        liveStages: [],
+      });
+      try {
+        const sample = await cloudRuntime.loadBundledSamplePlan("scenario_1_bastion_to_rds.json");
+        if (get().activeBundle) {
+          set({ autoDemoNotice: null });
+          return;
+        }
+        const res = await cloudRuntime.submitAnalysisJob(
+          {
+            planText: sample.text,
+            filename: sample.filename,
+            telemetryText: JSON.stringify(SAMPLE_SYNTHETIC_TELEMETRY, null, 2),
+          },
+          get().authToken,
+          (ev) => get().pushLiveStage(ev),
+        );
+        if (!get().activeBundle) {
+          get().applyCompletedJobResult(res.job, res.bundle);
+        }
+        await get().refreshWorkspaceData();
+        set({
+          autoDemoNotice:
+            "Baseline demo auto-analyzed locally via Pyodide + Engine 6 synthetic telemetry (scenario_1_bastion_to_rds.json). Drop any Terraform .json/.pdf or exported report to analyze your own architecture.",
+        });
+      } catch {
+        set({ autoDemoNotice: null });
+      } finally {
+        set({ autoDemoRunning: false });
+      }
+    },
+
+    submitAndOpenPlan: async ({
+      planText,
+      filename,
+      telemetryText = null,
+      targetSection = "graph",
+    }) => {
+      try {
+        window.sessionStorage?.removeItem(AUTO_DEMO_SKIP_KEY);
+      } catch {
+        // Ignore sessionStorage restrictions
+      }
+      set({ lastError: null, autoDemoNotice: null, liveStages: [] });
+      try {
+        const res = await cloudRuntime.submitAnalysisJob(
+          {
+            planText,
+            filename,
+            telemetryText: telemetryText?.trim() ? telemetryText : null,
+          },
+          get().authToken,
+          (ev) => get().pushLiveStage(ev),
+        );
+        get().applyCompletedJobResult(res.job, res.bundle);
+        await get().refreshWorkspaceData();
+        get().pushToast({
+          tone: "success",
+          title: `Analysis complete (${res.upload_id.slice(0, 8)}…)`,
+          detail: `${res.bundle.summary.total_findings} findings · ${res.bundle.summary.confirmed_path_count ?? 0} confirmed paths`,
+        });
+        if (targetSection) {
+          set({ activeSection: targetSection });
+        }
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ lastError: msg });
+        get().pushToast({ tone: "error", title: "Analysis job failed", detail: msg });
+        await get().refreshWorkspaceData();
+        return false;
       }
     },
 
@@ -611,12 +729,18 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
     clearLocalWorkspace: async () => {
       set({ busyAction: "Clearing local workspace data..." });
       try {
+        try {
+          window.sessionStorage?.setItem(AUTO_DEMO_SKIP_KEY, "1");
+        } catch {
+          // Ignore sessionStorage restrictions
+        }
         await cloudRuntime.clearAllBrowserData();
         set({
           activeJob: null,
           activeBundle: null,
           simulatedBundle: null,
           liveStages: [],
+          autoDemoNotice: null,
         });
         await get().refreshWorkspaceData();
         get().pushToast({

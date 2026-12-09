@@ -17,41 +17,20 @@ import {
 import { CloudApiError } from "../../api/cloudApi";
 import { cloudRuntime } from "../../services/runtimeBackend";
 import { useCloudStore } from "../../app/store";
+import { SAMPLE_SYNTHETIC_TELEMETRY } from "../../shared/constants/corePinned";
 import type { PreflightResult } from "../../shared/types/cloudTypes";
 import {
   inspectUploadedPdf,
   MAX_PDF_INPUT_BYTES,
   type PdfInspectionResult,
 } from "../../shared/utils/pdfPlanExtractor";
+import { isExternalReportJsonText } from "../../shared/utils/reportVerification";
 
 const SAMPLE_SCENARIOS = [
   { id: "scenario_1_bastion_to_rds.json", label: "Scenario 1: Bastion → Private RDS" },
   { id: "scenario_2_wildcard_iam_s3.json", label: "Scenario 2: Wildcard IAM → S3" },
   { id: "scenario_3_hardened_baseline.json", label: "Scenario 3: Hardened Baseline" },
 ] as const;
-
-const SAMPLE_SYNTHETIC_TELEMETRY: Record<string, unknown> = {
-  cloudtrail_trails: [
-    {
-      name: "synthetic-org-trail",
-      management_events: true,
-      read_write_type: "All",
-      data_events_s3: false,
-    },
-  ],
-  vpc_flow_logs: [
-    {
-      name: "synthetic-vpc-flow",
-      enabled: true,
-      traffic_type: "ALL",
-    },
-  ],
-  required_fields_logged: ["userIdentity", "sourceIPAddress", "eventTime", "srcaddr", "dstport"],
-  detection_rules: [
-    { rule_id: "DET-IAM-ASSUME", matches_actions: ["sts:AssumeRole"], status: "ACTIVE" },
-    { rule_id: "DET-NET-SSH", matches_actions: ["tcp/22"], status: "ACTIVE" },
-  ],
-};
 
 export function IntakeUploadView() {
   const backendMode = useCloudStore((s) => s.backendMode);
@@ -62,16 +41,17 @@ export function IntakeUploadView() {
   const pushLiveStage = useCloudStore((s) => s.pushLiveStage);
   const resetLiveStages = useCloudStore((s) => s.resetLiveStages);
   const cancelActiveJob = useCloudStore((s) => s.cancelActiveJob);
-  const applyCompletedJobResult = useCloudStore((s) => s.applyCompletedJobResult);
+  const submitAndOpenPlan = useCloudStore((s) => s.submitAndOpenPlan);
   const importExternalReport = useCloudStore((s) => s.importExternalReport);
-  const refreshWorkspaceData = useCloudStore((s) => s.refreshWorkspaceData);
-  const setActiveSection = useCloudStore((s) => s.setActiveSection);
   const pushToast = useCloudStore((s) => s.pushToast);
 
   const [planName, setPlanName] = useState("plan.json");
   const [planText, setPlanText] = useState("");
   const [telemetryName, setTelemetryName] = useState<string | null>(null);
   const [telemetryText, setTelemetryText] = useState("");
+  const [autoAnalyzeOnSelect, setAutoAnalyzeOnSelect] = useState<boolean>(
+    typeof Worker !== "undefined",
+  );
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -125,6 +105,15 @@ export function IntakeUploadView() {
       try {
         const res = await inspectUploadedPdf(file.name, buf);
         setPdfInspection(res);
+        if (res.kind === "blastgraph_report_json" && res.jsonBytes) {
+          pushToast({
+            tone: "info",
+            title: `Detected embedded BlastGraph report in ${file.name}`,
+            detail: "Verifying integrity digest and opening interactive view...",
+          });
+          await importExternalReport(res.jsonBytes, null, file.name);
+          return;
+        }
         if (res.kind === "terraform_plan_json" && res.jsonText) {
           setPlanName(file.name);
           setPlanText(res.jsonText);
@@ -133,6 +122,9 @@ export function IntakeUploadView() {
             title: `Extracted Terraform JSON from ${file.name}`,
             detail: `${res.jsonText.length.toLocaleString()} chars (${res.pageCount} page(s)) ready for preflight & analysis.`,
           });
+          if (autoAnalyzeOnSelect && !isAuditor && !needsLogin) {
+            await submitPreparedPlan(res.jsonText, file.name);
+          }
         } else {
           setPlanName(file.name);
           setPlanText("");
@@ -151,9 +143,21 @@ export function IntakeUploadView() {
     }
 
     const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+    if (isExternalReportJsonText(text)) {
+      pushToast({
+        tone: "info",
+        title: `Detected BlastGraph report JSON (${file.name})`,
+        detail: "Verifying RFC 8785 digest & opening interactive workspace...",
+      });
+      await importExternalReport(buf, null, file.name);
+      return;
+    }
     setPlanName(file.name);
     setPlanText(text);
     pushToast({ tone: "info", title: `Loaded ${file.name}`, detail: `${file.size} bytes ready for preflight.` });
+    if (autoAnalyzeOnSelect && !isAuditor && !needsLogin) {
+      await submitPreparedPlan(text, file.name);
+    }
   }
 
   async function handleExternalReportImport(): Promise<void> {
@@ -195,6 +199,9 @@ export function IntakeUploadView() {
         title: `Loaded sample ${res.filename}`,
         detail: `${res.text.length.toLocaleString()} bytes ready for analysis.`,
       });
+      if (autoAnalyzeOnSelect && !isAuditor && !needsLogin) {
+        await submitPreparedPlan(res.text, res.filename);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(msg);
@@ -240,8 +247,8 @@ export function IntakeUploadView() {
     }
   }
 
-  async function handleAnalyzeSubmit(): Promise<void> {
-    if (!planText.trim()) {
+  async function submitPreparedPlan(rawPlan: string, filename: string): Promise<void> {
+    if (!rawPlan.trim()) {
       setErrorMsg("Select or paste a Terraform plan JSON file first.");
       return;
     }
@@ -249,31 +256,21 @@ export function IntakeUploadView() {
     resetLiveStages([]);
     setSubmitting(true);
     try {
-      const res = await cloudRuntime.submitAnalysisJob(
-        {
-          planText,
-          filename: planName,
-          telemetryText: telemetryText.trim() ? telemetryText : null,
-        },
-        authToken,
-        (ev) => pushLiveStage(ev),
-      );
-      applyCompletedJobResult(res.job, res.bundle);
-      await refreshWorkspaceData();
-      pushToast({
-        tone: "success",
-        title: `Analysis complete (${res.upload_id.slice(0, 8)}…)`,
-        detail: `${res.bundle.summary.total_findings} findings · ${res.bundle.summary.confirmed_path_count ?? 0} confirmed paths`,
+      await submitAndOpenPlan({
+        planText: rawPlan,
+        filename,
+        telemetryText: telemetryText.trim() ? telemetryText : null,
+        targetSection: "graph",
       });
-      setActiveSection("graph");
-    } catch (err) {
-      const msg = err instanceof CloudApiError ? `[${err.code}] ${err.detail}` : String(err);
-      setErrorMsg(msg);
-      pushToast({ tone: "error", title: "Analysis job failed", detail: msg });
-      await refreshWorkspaceData();
+      const latestErr = useCloudStore.getState().lastError;
+      if (latestErr) setErrorMsg(latestErr);
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleAnalyzeSubmit(): Promise<void> {
+    await submitPreparedPlan(planText, planName);
   }
 
   return (
@@ -446,6 +443,15 @@ export function IntakeUploadView() {
               Without telemetry, Engine 6 marks detection rows honestly as{" "}
               <code className="font-mono">NOT_EVALUATED</code>.
             </p>
+            <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={autoAnalyzeOnSelect}
+                onChange={(e) => setAutoAnalyzeOnSelect(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-400 text-cyan-600 focus:ring-cyan-500"
+              />
+              <span>Auto-analyze immediately when dropping a file or clicking a scenario</span>
+            </label>
           </div>
 
           {errorMsg && (

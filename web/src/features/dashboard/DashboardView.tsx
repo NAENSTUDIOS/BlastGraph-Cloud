@@ -1,16 +1,24 @@
+import { useState, type ChangeEvent } from "react";
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   CloudOff,
   Database,
+  Download,
   FilePlus2,
   FolderClock,
+  GitBranch,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
+  UploadCloud,
+  Wrench,
 } from "lucide-react";
 import { useCloudStore } from "../../app/store";
+import { inspectUploadedPdf, MAX_PDF_INPUT_BYTES } from "../../shared/utils/pdfPlanExtractor";
+import { isExternalReportJsonText } from "../../shared/utils/reportVerification";
 import { PostureConstellationSvg } from "./PostureConstellationSvg";
 
 const SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"] as const;
@@ -36,11 +44,79 @@ export function DashboardView() {
   const storageLabel = backendMode === "browser-native" ? "IndexedDB" : "SQLite";
   const metrics = useCloudStore((s) => s.dashboardMetrics);
   const recentJobs = useCloudStore((s) => s.recentJobs);
+  const activeJob = useCloudStore((s) => s.activeJob);
+  const activeBundle = useCloudStore((s) => s.activeBundle);
+  const liveStages = useCloudStore((s) => s.liveStages);
+  const autoDemoRunning = useCloudStore((s) => s.autoDemoRunning);
+  const autoDemoNotice = useCloudStore((s) => s.autoDemoNotice);
   const requireAuth = useCloudStore((s) => s.requireAuth);
   const operator = useCloudStore((s) => s.operator);
   const refreshWorkspaceData = useCloudStore((s) => s.refreshWorkspaceData);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
   const openJob = useCloudStore((s) => s.openJob);
+  const submitAndOpenPlan = useCloudStore((s) => s.submitAndOpenPlan);
+  const importExternalReport = useCloudStore((s) => s.importExternalReport);
+  const runSimulation = useCloudStore((s) => s.runSimulation);
+  const exportActiveArtifact = useCloudStore((s) => s.exportActiveArtifact);
+  const pushToast = useCloudStore((s) => s.pushToast);
+
+  const [quickBusy, setQuickBusy] = useState(false);
+
+  async function handleQuickUpload(ev: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    setQuickBusy(true);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const lower = file.name.toLowerCase();
+      const hasPdfMagic =
+        buf.length >= 5 &&
+        buf[0] === 0x25 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x44 &&
+        buf[3] === 0x46 &&
+        buf[4] === 0x2d;
+
+      if (lower.endsWith(".pdf") || hasPdfMagic) {
+        if (buf.byteLength > MAX_PDF_INPUT_BYTES) {
+          pushToast({ tone: "error", title: "PDF too large", detail: `${file.name} exceeds 10 MiB limit.` });
+          return;
+        }
+        const pdfRes = await inspectUploadedPdf(file.name, buf);
+        if (pdfRes.kind === "blastgraph_report_json" && pdfRes.jsonBytes) {
+          await importExternalReport(pdfRes.jsonBytes, null, file.name);
+          return;
+        }
+        if (pdfRes.kind === "terraform_plan_json" && pdfRes.jsonText) {
+          await submitAndOpenPlan({ planText: pdfRes.jsonText, filename: file.name, targetSection: "graph" });
+          return;
+        }
+        pushToast({
+          tone: "info",
+          title: `PDF scanned (${pdfRes.detectedResources.length} AWS refs)`,
+          detail: "Open Upload & Pipeline to inspect full extracted PDF structure.",
+        });
+        setActiveSection("intake");
+        return;
+      }
+
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(buf);
+      if (isExternalReportJsonText(text)) {
+        await importExternalReport(buf, null, file.name);
+        return;
+      }
+      await submitAndOpenPlan({ planText: text, filename: file.name, targetSection: "graph" });
+    } catch (err) {
+      pushToast({
+        tone: "error",
+        title: "Quick upload failed",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setQuickBusy(false);
+    }
+  }
 
   if (requireAuth && !operator) {
     return (
@@ -91,6 +167,13 @@ export function DashboardView() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <input
+            id="dash-quick-file"
+            type="file"
+            accept=".json,.pdf,application/json,application/pdf"
+            className="sr-only"
+            onChange={(e) => void handleQuickUpload(e)}
+          />
           <button
             type="button"
             onClick={() => void refreshWorkspaceData()}
@@ -99,6 +182,13 @@ export function DashboardView() {
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
           </button>
+          <label
+            htmlFor="dash-quick-file"
+            className="obsidian-card inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-cyan-600/40 px-3 py-1.5 text-xs font-semibold text-cyan-800 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-950/35"
+          >
+            <UploadCloud className="h-3.5 w-3.5" />
+            {quickBusy ? "Analyzing..." : "Auto-Analyze File (.json / .pdf)"}
+          </label>
           <button
             type="button"
             onClick={() => setActiveSection("intake")}
@@ -157,6 +247,195 @@ export function DashboardView() {
             </p>
           </div>
         )}
+
+      {(autoDemoRunning || autoDemoNotice) && (
+        <div
+          aria-live="polite"
+          className="rounded-lg border border-cyan-500/40 bg-cyan-50/75 p-3.5 text-xs text-cyan-950 dark:border-cyan-500/40 dark:bg-cyan-950/25 dark:text-cyan-100"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <Sparkles className={`h-4 w-4 text-cyan-700 dark:text-cyan-300 ${autoDemoRunning ? "animate-pulse" : ""}`} />
+              <span>{autoDemoRunning ? "Running Automatic Offline Baseline Analysis…" : "Automatic Baseline Ready"}</span>
+            </div>
+            <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-800 dark:text-cyan-300">
+              {autoDemoRunning ? "PYODIDE WASM ACTIVE" : "100% REAL ENGINE OUTPUT"}
+            </span>
+          </div>
+          {autoDemoNotice && <p className="mt-1 text-xs opacity-90">{autoDemoNotice}</p>}
+          {autoDemoRunning && liveStages.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {liveStages.map((st) => (
+                <span
+                  key={st.stageId}
+                  className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                    st.status === "COMPLETED"
+                      ? "border-emerald-600/35 bg-emerald-500/15 text-emerald-900 dark:text-emerald-300"
+                      : "border-cyan-600/35 bg-cyan-500/15 text-cyan-900 dark:text-cyan-200"
+                  }`}
+                >
+                  {st.label}
+                  {st.durationMs !== undefined ? ` (${st.durationMs}ms)` : "…"}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeBundle && (
+        <section
+          aria-label="Priority security intelligence brief"
+          className="obsidian-panel rounded-xl border p-4 shadow-sm"
+        >
+          {(() => {
+            const { report, manifest } = activeBundle;
+            const confirmedPaths = report.graph.confirmed_path_count ?? 0;
+            const topPath = report.graph.paths[0] ?? null;
+            const sevRank = (s: string) => SEVERITY_ORDER.indexOf(s as (typeof SEVERITY_ORDER)[number]);
+            const sortedFindings = [...report.findings].sort((a, b) => sevRank(a.severity) - sevRank(b.severity));
+            const topFinding = sortedFindings[0] ?? null;
+            const optIds = (report.remediation?.selected_control_ids ?? []) as string[];
+            const brokenCount = report.remediation?.broken_path_ids?.length ?? 0;
+            const detEvaluated = Boolean(report.detection_matrix?.evaluated);
+
+            return (
+              <div className="space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-800">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      What BlastGraph Found &amp; What To Do Next
+                    </h2>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Active Analysis: <code className="font-mono font-semibold">{activeJob?.filename ?? "report.json"}</code>{" "}
+                      · SHA-256 <code className="font-mono">{manifest.report_sha256.slice(0, 12)}…</code>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void exportActiveArtifact("html")}
+                      className="obsidian-card inline-flex items-center gap-1 rounded border px-2.5 py-1 text-[11px] font-medium text-slate-800 hover:bg-slate-100 dark:text-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download HTML Report
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                  {/* 1. Attack Surface & Top Path */}
+                  <div className="obsidian-card flex flex-col justify-between rounded-lg border p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        <span>1. Attack Paths</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            confirmedPaths > 0
+                              ? "bg-rose-500/15 text-rose-800 dark:text-rose-300"
+                              : "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                          }`}
+                        >
+                          {confirmedPaths} CONFIRMED
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {topPath ? topPath.summary : "Zero reachable attack paths in model"}
+                      </p>
+                      <p className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                        {topPath
+                          ? topPath.node_ids.join(" → ")
+                          : `Indeterminate paths: ${report.graph.indeterminate_path_count ?? 0}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("graph")}
+                      className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" />
+                      Open Attack Graph
+                    </button>
+                  </div>
+
+                  {/* 2. Highest Priority Finding */}
+                  <div className="obsidian-card flex flex-col justify-between rounded-lg border p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        <span>2. Priority Finding</span>
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                          {topFinding ? topFinding.severity : "NONE"}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {topFinding ? topFinding.title : "No security findings reported"}
+                      </p>
+                      <p className="mt-1 line-clamp-2 text-[11px] text-slate-600 dark:text-slate-300">
+                        {topFinding
+                          ? `${topFinding.affected_addresses[0] ?? topFinding.provenance.resource_address}: ${topFinding.explanation}`
+                          : "Plan did not trigger rule violations across evaluated engines."}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("findings")}
+                      className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Investigate Findings ({report.findings.length})
+                    </button>
+                  </div>
+
+                  {/* 3. Recommended Next Action */}
+                  <div className="obsidian-card flex flex-col justify-between rounded-lg border p-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        <span>3. Recommended Fix</span>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+                          {optIds.length > 0 ? `${optIds.length} CONTROL(S)` : "BASELINE CLEAN"}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {optIds.length > 0
+                          ? `Apply ${optIds.join(", ")} in simulator (breaks ${brokenCount} path(s))`
+                          : "No remediation cut-set controls required"}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
+                        Simulation only (no AWS edits) · Telemetry:{" "}
+                        <span className="font-mono font-semibold">
+                          {detEvaluated ? "EVALUATED" : "NOT_EVALUATED"}
+                        </span>
+                      </p>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeJob && !activeJob.upload_id.startsWith("external-") && optIds.length > 0) {
+                            void runSimulation(optIds);
+                          }
+                          setActiveSection("remediation");
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                      >
+                        <Wrench className="h-3.5 w-3.5" />
+                        Simulate Optimal Fix
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSection("detection")}
+                        className="text-[11px] font-medium text-slate-600 hover:underline dark:text-slate-300"
+                      >
+                        Detection Matrix
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+      )}
 
       {/* Central Graphical Security Posture Constellation */}
       <PostureConstellationSvg

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { useCloudStore } from "../app/store";
 import { inspectUploadedPdf } from "../shared/utils/pdfPlanExtractor";
-import { encodeCanonicalJcs, verifyExternalReportImport } from "../shared/utils/reportVerification";
+import { encodeCanonicalJcs, isExternalReportJsonText, verifyExternalReportImport } from "../shared/utils/reportVerification";
 
 const SAMPLE_BUNDLE = {
   report: {
@@ -529,5 +529,48 @@ describe("BlastGraph Cloud Browser-Native Persistence & Adapters", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Remediation Sim/i }));
     expect(await screen.findByText(/SOLVER: OPTIMAL/i)).toBeInTheDocument();
+  });
+
+  it("renders Dashboard Priority Intelligence Brief automatically and auto-imports report JSON dropped in intake", async () => {
+    const rawReportText = JSON.stringify(SAMPLE_BUNDLE.report);
+    expect(isExternalReportJsonText(rawReportText)).toBe(true);
+    expect(isExternalReportJsonText(JSON.stringify({ format_version: "1.2", resource_changes: [] }))).toBe(false);
+
+    useCloudStore.setState({
+      activeSection: "dashboard",
+      activeBundle: SAMPLE_BUNDLE as never,
+      activeJob: {
+        upload_id: "11111111-1111-4111-8111-111111111111",
+        filename: "scenario_1_bastion_to_rds.json",
+        mode: "OFFLINE",
+        operator_id: "default-local",
+        state: "COMPLETED",
+        error_code: null,
+        safe_reason: null,
+        input_sha256: "a".repeat(64),
+        report_sha256: "b".repeat(64),
+        report_prefix: "indexeddb://test",
+        summary: SAMPLE_BUNDLE.summary as never,
+        stages: [],
+        created_at: 1700000000,
+        updated_at: 1700000005,
+        last_event_time_ms: 1700000005000,
+        expires_at: 1999999999,
+      },
+      backendMode: "browser-native",
+      requireAuth: false,
+      operator: { operator_id: "default-local", role: "ADMIN", auth_method: "LOCAL", mode: "OFFLINE" },
+    });
+    render(<App />);
+    expect(await screen.findByText(/What BlastGraph Found & What To Do Next/i)).toBeInTheDocument();
+    expect(screen.getByText(/Apply REM-001 in simulator/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Upload & Pipeline/i }));
+    const input = document.getElementById("cloud-plan-file") as HTMLInputElement;
+    const reportBytes = new TextEncoder().encode(rawReportText);
+    const file = new File([reportBytes], "report (4).json", { type: "application/json" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => reportBytes.buffer });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText(/Attack Graph Investigation/i)).toBeInTheDocument();
   });
 });
