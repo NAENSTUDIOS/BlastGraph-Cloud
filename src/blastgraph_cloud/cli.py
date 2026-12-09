@@ -6,22 +6,17 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import secrets
 import ssl
 import sys
-import urllib.error
-import urllib.request
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
-
-from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
-from blastgraph_cloud.config import CloudConfig
+from blastgraph_cloud.config import CloudConfig, OperatingMode, parse_operating_mode
 from blastgraph_cloud.security.input_validation import CloudInputError, validate_plan_bytes
 from blastgraph_cloud.security.object_key_validation import validate_upload_object_key
 
@@ -30,8 +25,29 @@ EXIT_VALIDATION_ERROR = 2
 EXIT_QUOTA_OR_REJECTED = 3
 EXIT_AWS_OR_AUTH_ERROR = 4
 
+_AWS_ONLY_COMMANDS: frozenset[str] = frozenset({"upload", "status", "report", "download"})
+_OFFLINE_ONLY_COMMANDS: frozenset[str] = frozenset(
+    {
+        "validate",
+        "analyze",
+        "history",
+        "local-status",
+        "local-export",
+        "cleanup",
+        "create-operator",
+        "serve",
+    }
+)
 
-def _make_session(profile: str | None, region: str) -> boto3.Session:
+
+def _is_aws_sdk_error(exc: Exception) -> bool:
+    mro_names = {cls.__name__ for cls in type(exc).__mro__}
+    return bool(mro_names & {"NoCredentialsError", "ClientError", "BotoCoreError"})
+
+
+def _make_session(profile: str | None, region: str) -> Any:
+    import boto3
+
     if profile:
         return boto3.Session(profile_name=profile, region_name=region)
     return boto3.Session(region_name=region)
@@ -81,6 +97,9 @@ def _post_presigned_s3_form(url: str, fields: dict[str, str], file_bytes: bytes)
             "Authorizer returned a non-HTTPS or non-AWS upload URL.",
         )
 
+    import urllib.error
+    import urllib.request
+
     content_type, body = _build_multipart_form_body(fields, file_bytes)
     req = urllib.request.Request(
         url=url,
@@ -118,6 +137,12 @@ def main(
         description="NAENSTUDIOS BlastGraph Cloud authenticated CLI (uses local AWS profile/SSO session).",
     )
     parser.add_argument(
+        "--mode",
+        default=None,
+        choices=[OperatingMode.OFFLINE.value, OperatingMode.AWS_CONNECTED.value],
+        help="Explicit operating mode (OFFLINE or AWS_CONNECTED; no automatic fallback).",
+    )
+    parser.add_argument(
         "--profile", default=None, help="Optional AWS CLI profile name (short-lived SSO/STS)."
     )
     parser.add_argument(
@@ -128,6 +153,53 @@ def main(
 
     p_val = sub.add_parser("validate", help="Run local preflight using pinned blastgraph-core.")
     p_val.add_argument("plan_file", type=Path)
+
+    p_loc = sub.add_parser(
+        "analyze",
+        help="Mode 1 Offline: Analyze plan locally, persist to SQLite, and export JSON/HTML.",
+    )
+    p_loc.add_argument("plan_file", type=Path)
+    p_loc.add_argument("--telemetry", type=Path, default=None)
+    p_loc.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+    p_loc.add_argument("--out", type=Path, default=None)
+    p_loc.add_argument("--operator", type=str, default="local-operator")
+
+    p_hist = sub.add_parser("history", help="Mode 1 Offline: List persisted SQLite analysis jobs.")
+    p_hist.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+    p_hist.add_argument("--limit", type=int, default=20)
+    p_hist.add_argument("--state", type=str, default="ALL")
+
+    p_lst = sub.add_parser("local-status", help="Mode 1 Offline: Inspect a persisted local job.")
+    p_lst.add_argument("upload_id", type=str)
+    p_lst.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+
+    p_lex = sub.add_parser(
+        "local-export", help="Mode 1 Offline: Export report JSON or HTML locally."
+    )
+    p_lex.add_argument("upload_id", type=str)
+    p_lex.add_argument("--format", choices=["json", "manifest", "summary", "html"], default="json")
+    p_lex.add_argument("--out", type=Path, required=True)
+    p_lex.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+
+    p_cln = sub.add_parser(
+        "cleanup", help="Mode 1 Offline: Purge expired jobs and local artifacts."
+    )
+    p_cln.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+
+    p_op = sub.add_parser(
+        "create-operator", help="Mode 1 Offline: Provision a local RBAC operator."
+    )
+    p_op.add_argument("operator_id", type=str)
+    p_op.add_argument("--role", choices=["ADMIN", "ANALYST", "AUDITOR"], default="ANALYST")
+    p_op.add_argument("--password-env", required=True, help="Env var holding operator password.")
+    p_op.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+
+    p_srv = sub.add_parser("serve", help="Mode 1 Offline: Start local 127.0.0.1 HTTP server & UI.")
+    p_srv.add_argument("--host", default="127.0.0.1")
+    p_srv.add_argument("--port", type=int, default=8765)
+    p_srv.add_argument("--data-dir", type=Path, default=Path(".blastgraph-cloud"))
+    p_srv.add_argument("--web-dist", type=Path, default=None)
+    p_srv.add_argument("--require-auth", action="store_true")
 
     p_up = sub.add_parser(
         "upload",
@@ -161,17 +233,172 @@ def main(
     )
 
     args = parser.parse_args(list(argv) if argv is not None else None)
+    default_mode = (
+        OperatingMode.OFFLINE
+        if args.command not in _AWS_ONLY_COMMANDS
+        else OperatingMode.AWS_CONNECTED
+    )
+    try:
+        mode = parse_operating_mode(
+            args.mode or os.environ.get("BLASTGRAPH_CLOUD_MODE"),
+            default=default_mode,
+        )
+    except ValueError as exc:
+        print(f"VALIDATION_ERROR: {exc}", file=sys.stderr)
+        return EXIT_VALIDATION_ERROR
+
+    if args.command in _AWS_ONLY_COMMANDS and mode != OperatingMode.AWS_CONNECTED:
+        print(
+            f"MODE_MISMATCH: Command '{args.command}' requires AWS_CONNECTED mode; "
+            "offline mode never invokes AWS APIs or resolves credentials.",
+            file=sys.stderr,
+        )
+        return EXIT_VALIDATION_ERROR
+
+    if args.command in _OFFLINE_ONLY_COMMANDS and mode != OperatingMode.OFFLINE:
+        print(
+            f"MODE_MISMATCH: '{args.command}' runs strictly in OFFLINE mode with local persistence.",
+            file=sys.stderr,
+        )
+        return EXIT_VALIDATION_ERROR
+
     cfg = CloudConfig(
         bucket_name=getattr(args, "bucket", ""),
         table_name=getattr(args, "table", ""),
         topic_arn="",
         region=args.region,
+        mode=mode,
+        local_data_dir=str(getattr(args, "data_dir", ".blastgraph-cloud")),
     )
 
     try:
         if args.command == "validate":
             _raw, info = _load_plan_file(args.plan_file, cfg)
-            print(json.dumps(info, indent=2))
+            print(json.dumps({**info, "mode": cfg.mode.value}, indent=2))
+            return EXIT_OK
+
+        if args.command == "analyze":
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            if not args.plan_file.is_file():
+                raise CloudInputError(
+                    "FILE_NOT_FOUND", f"Local plan file not found: {args.plan_file.name}"
+                )
+            raw_plan = args.plan_file.read_bytes()
+            tel_bytes: bytes | None = None
+            if args.telemetry is not None:
+                if not args.telemetry.is_file():
+                    raise CloudInputError("FILE_NOT_FOUND", "Telemetry file not found.")
+                tel_bytes = args.telemetry.read_bytes()
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            res = runner.submit_and_run_job(
+                raw_plan,
+                filename=args.plan_file.name,
+                operator_id=args.operator,
+                telemetry_bytes=tel_bytes,
+            )
+            if res["status"] != "COMPLETED":
+                print(json.dumps(res, indent=2))
+                return (
+                    EXIT_QUOTA_OR_REJECTED
+                    if res.get("error_code") == "MONTHLY_QUOTA_EXCEEDED"
+                    else EXIT_VALIDATION_ERROR
+                )
+            if args.out is not None:
+                args.out.mkdir(parents=True, exist_ok=True)
+                uid = res["upload_id"]
+                for fname in ("report.json", "manifest.json", "report-summary.json", "report.html"):
+                    data = runner.store.read_report_artifact(uid, fname)
+                    if data is not None:
+                        (args.out / fname).write_bytes(data)
+            print(
+                json.dumps(
+                    {
+                        "status": res["status"],
+                        "mode": res["mode"],
+                        "upload_id": res["upload_id"],
+                        "report_prefix": res["report_prefix"],
+                        "summary": res["bundle"]["summary"],
+                    },
+                    indent=2,
+                )
+            )
+            return EXIT_OK
+
+        if args.command == "history":
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            jobs = runner.repo.list_jobs(limit=args.limit, state_filter=args.state)
+            print(json.dumps({"mode": cfg.mode.value, "jobs": jobs}, indent=2))
+            return EXIT_OK
+
+        if args.command == "local-status":
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            uuid.UUID(args.upload_id, version=4)
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            job = runner.repo.get_upload_status(args.upload_id)
+            if not job:
+                print(json.dumps({"upload_id": args.upload_id, "state": "NOT_FOUND"}, indent=2))
+                return EXIT_QUOTA_OR_REJECTED
+            print(json.dumps(job, indent=2))
+            return EXIT_OK
+
+        if args.command == "local-export":
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            uuid.UUID(args.upload_id, version=4)
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            fname_map = {
+                "json": "report.json",
+                "manifest": "manifest.json",
+                "summary": "report-summary.json",
+                "html": "report.html",
+            }
+            data = runner.store.read_report_artifact(args.upload_id, fname_map[args.format])
+            if data is None:
+                print(json.dumps({"error": "ARTIFACT_NOT_FOUND"}, indent=2), file=sys.stderr)
+                return EXIT_VALIDATION_ERROR
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_bytes(data)
+            print(json.dumps({"exported": str(args.out), "format": args.format}, indent=2))
+            return EXIT_OK
+
+        if args.command == "cleanup":
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            print(json.dumps(runner.cleanup_expired_jobs(operator_id="cli-cleanup"), indent=2))
+            return EXIT_OK
+
+        if args.command == "create-operator":
+            from blastgraph_cloud.adapters.local_auth import LocalAuthManager
+            from blastgraph_cloud.processing.local_runner import LocalOfflineRunner
+
+            pw = os.environ.get(args.password_env, "")
+            if not pw:
+                raise CloudInputError(
+                    "MISSING_PASSWORD_ENV",
+                    f"Environment variable '{args.password_env}' is empty or unset.",
+                )
+            runner = LocalOfflineRunner(cfg, data_dir=args.data_dir)
+            auth = LocalAuthManager(runner.repo)
+            auth.create_operator(args.operator_id, pw, role=args.role)
+            print(json.dumps({"created": args.operator_id, "role": args.role}, indent=2))
+            return EXIT_OK
+
+        if args.command == "serve":
+            from blastgraph_cloud.web_server import run_offline_server
+
+            run_offline_server(
+                cfg,
+                host=args.host,
+                port=args.port,
+                data_dir=args.data_dir,
+                require_auth=args.require_auth,
+                static_dir=args.web_dist,
+            )
             return EXIT_OK
 
         if args.command == "upload":
@@ -249,6 +476,8 @@ def main(
             return EXIT_OK
 
         if args.command == "status":
+            from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
+
             uuid.UUID(args.upload_id, version=4)
             sess = (session_factory or _make_session)(args.profile, args.region)
             ddb = sess.resource("dynamodb", region_name=args.region)
@@ -300,9 +529,11 @@ def main(
     except (CloudInputError, ValueError) as exc:
         print(f"VALIDATION_ERROR: {exc}", file=sys.stderr)
         return EXIT_VALIDATION_ERROR
-    except (NoCredentialsError, ClientError, BotoCoreError) as exc:
-        print(f"AWS_OR_AUTH_ERROR: {type(exc).__name__}", file=sys.stderr)
-        return EXIT_AWS_OR_AUTH_ERROR
+    except Exception as exc:
+        if _is_aws_sdk_error(exc):
+            print(f"AWS_OR_AUTH_ERROR: {type(exc).__name__}", file=sys.stderr)
+            return EXIT_AWS_OR_AUTH_ERROR
+        raise
 
     return EXIT_OK
 

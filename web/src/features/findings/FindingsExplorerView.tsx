@@ -1,0 +1,207 @@
+import { useMemo, useState } from "react";
+import { ArrowUpDown, Search, ShieldAlert } from "lucide-react";
+import { useCloudStore } from "../../app/store";
+import type { FindingData } from "../../shared/types/cloudTypes";
+import { EvidenceInspector } from "../inspector/EvidenceInspector";
+
+function getFindingPathContext(f: FindingData): string | null {
+  const pid = typeof f.evidence?.path_id === "string" ? f.evidence.path_id : null;
+  const nodes = Array.isArray(f.evidence?.node_ids)
+    ? (f.evidence.node_ids as unknown[]).filter((x): x is string => typeof x === "string")
+    : [];
+  const cleanChain = nodes.map((n) => n.replace(/^asset:/, "")).join(" → ");
+  if (pid && cleanChain) {
+    return `${pid} (${Math.max(0, nodes.length - 1)} hop${nodes.length - 1 === 1 ? "" : "s"}): ${cleanChain}`;
+  }
+  return pid;
+}
+
+const SEV_RANK: Record<string, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+  INFO: 4,
+};
+
+export function FindingsExplorerView() {
+  const activeBundle = useCloudStore((s) => s.activeBundle);
+  const simulatedBundle = useCloudStore((s) => s.simulatedBundle);
+  const viewMode = useCloudStore((s) => s.viewMode);
+  const selectedFindingId = useCloudStore((s) => s.selectedFindingId);
+  const selectFinding = useCloudStore((s) => s.selectFinding);
+  const setActiveSection = useCloudStore((s) => s.setActiveSection);
+
+  const [search, setSearch] = useState("");
+  const [sevFilter, setSevFilter] = useState("ALL");
+  const [classFilter, setClassFilter] = useState("ALL");
+  const [sortBy, setSortBy] = useState<"severity" | "rule_id">("severity");
+
+  const bundle = viewMode === "simulated" && simulatedBundle ? simulatedBundle : activeBundle;
+
+  const filtered = useMemo(() => {
+    const items = bundle?.report.findings ?? [];
+    const q = search.trim().toLowerCase();
+    return items
+      .filter((f) => (sevFilter === "ALL" ? true : f.severity === sevFilter))
+      .filter((f) => (classFilter === "ALL" ? true : f.classification === classFilter))
+      .filter((f) =>
+        q
+          ? f.title.toLowerCase().includes(q) ||
+            f.rule_id.toLowerCase().includes(q) ||
+            f.provenance.resource_address.toLowerCase().includes(q)
+          : true,
+      )
+      .sort((a, b) => {
+        if (sortBy === "rule_id") return a.rule_id.localeCompare(b.rule_id);
+        return (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9);
+      });
+  }, [bundle, search, sevFilter, classFilter, sortBy]);
+
+  if (!bundle) {
+    return (
+      <div className="rounded-lg border border-slate-300 bg-white p-6 text-center dark:border-slate-700 dark:bg-slate-900">
+        <ShieldAlert className="mx-auto h-7 w-7 text-cyan-600 dark:text-cyan-400" />
+        <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
+          Load a completed job first to browse security findings and RFC 6901 provenance.
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveSection("jobs")}
+          className="mt-3 rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-semibold text-white"
+        >
+          Browse Jobs
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
+          Security Findings Explorer ({filtered.length})
+        </h1>
+        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+          Every finding preserves honest semantic classification and exact Terraform JSON Pointers.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5 text-slate-500" />
+          <label htmlFor="findings-search" className="sr-only">
+            Filter findings
+          </label>
+          <input
+            id="findings-search"
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search rule ID, title, or resource address..."
+            className="w-full rounded-md border border-slate-300 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-900 placeholder:text-slate-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          />
+        </div>
+
+        <select
+          aria-label="Filter by severity"
+          value={sevFilter}
+          onChange={(e) => setSevFilter(e.target.value)}
+          className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+        >
+          {["ALL", "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].map((s) => (
+            <option key={s} value={s}>
+              Severity: {s}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="Filter by classification"
+          value={classFilter}
+          onChange={(e) => setClassFilter(e.target.value)}
+          className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+        >
+          {["ALL", "CONFIRMED_IN_MODEL", "POTENTIAL", "INDETERMINATE"].map((c) => (
+            <option key={c} value={c}>
+              Class: {c}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={() => setSortBy(sortBy === "severity" ? "rule_id" : "severity")}
+          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+        >
+          <ArrowUpDown className="h-3.5 w-3.5" />
+          Sort: {sortBy === "severity" ? "Severity" : "Rule ID"}
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <div className="space-y-2 xl:col-span-2">
+          {filtered.length === 0 ? (
+            <div className="rounded-lg border border-slate-300 bg-white p-6 text-center text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+              No findings match current filter criteria.
+            </div>
+          ) : (
+            filtered.map((f) => {
+              const pathCtx = getFindingPathContext(f);
+              return (
+                <button
+                  key={f.finding_id}
+                  type="button"
+                  onClick={() => selectFinding(f.finding_id)}
+                  className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
+                    selectedFindingId === f.finding_id
+                      ? "border-cyan-500 bg-cyan-500/10"
+                      : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/50"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                          f.severity === "CRITICAL"
+                            ? "bg-rose-500/20 text-rose-800 dark:text-rose-200"
+                            : f.severity === "HIGH"
+                              ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
+                              : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                        }`}
+                      >
+                        {f.severity}
+                      </span>
+                      <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                        {f.rule_id}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                        {f.finding_id}
+                      </span>
+                    </div>
+                    <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                      {f.classification}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {f.title}
+                  </div>
+                  {pathCtx && (
+                    <div className="mt-1 font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
+                      {pathCtx}
+                    </div>
+                  )}
+                  <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                    {f.provenance.resource_address} · {f.provenance.json_pointer}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <EvidenceInspector bundle={bundle} />
+      </div>
+    </div>
+  );
+}

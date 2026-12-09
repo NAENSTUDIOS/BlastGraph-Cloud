@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 
 class ProcessingState(StrEnum):
@@ -43,6 +43,7 @@ class QuotaConsumeOutcome(StrEnum):
     REUSE_QUOTA_EXCEEDED = "REUSE_QUOTA_EXCEEDED"
 
 
+@runtime_checkable
 class StateRepository(Protocol):
     """Abstract storage contract implemented by DynamoDbRepository and test doubles."""
 

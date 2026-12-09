@@ -7,6 +7,13 @@ from blastgraph_cloud.processing.idempotency import (
     upload_lookup_pk,
     version_record_pk,
 )
+from blastgraph_cloud.processing.ports import (
+    AlertNotifierPort,
+    AuthenticatedOperator,
+    AuthSessionPort,
+    PlanReaderPort,
+    ReportStorePort,
+)
 from blastgraph_cloud.processing.state_machine import (
     LeaseAcquireOutcome,
     NotificationStatus,
@@ -15,9 +22,14 @@ from blastgraph_cloud.processing.state_machine import (
 )
 
 __all__ = [
+    "AlertNotifierPort",
+    "AuthSessionPort",
+    "AuthenticatedOperator",
     "LeaseAcquireOutcome",
     "NotificationStatus",
+    "PlanReaderPort",
     "ProcessingState",
+    "ReportStorePort",
     "StateRepository",
     "analyze_with_pinned_core",
     "compute_idempotency_key",

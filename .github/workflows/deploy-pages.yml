@@ -1,0 +1,79 @@
+name: Deploy BlastGraph Cloud Full Offline PWA to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: pages-cloud-pwa
+  cancel-in-progress: false
+
+jobs:
+  build:
+    permissions:
+      contents: read
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Sync pinned Core wheel, fixtures, and Pyodide WASM assets
+        run: |
+          mkdir -p web/public/wheels web/public/scenarios web/public/pyodide
+          cp vendor/blastgraph_core-1.0.0-py3-none-any.whl web/public/wheels/
+          cp tests/fixtures/*.json web/public/scenarios/
+
+      - name: Install web dependencies and stage local Pyodide runtime
+        working-directory: web
+        run: |
+          npm ci
+          npm install --no-save pyodide@0.27.5
+          cp node_modules/pyodide/pyodide.* node_modules/pyodide/python_stdlib.zip node_modules/pyodide/pyodide-lock.json public/pyodide/
+          npm run build
+        env:
+          VITE_BASE_PATH: /BlastGraph-Cloud/
+
+      - name: Verify PWA completeness and zero secrets/AWS endpoints in web/dist
+        run: |
+          test -f web/dist/index.html
+          test -f web/dist/manifest.webmanifest
+          test -f web/dist/sw.js
+          test -f web/dist/pyodide/pyodide.asm.wasm
+          test -f web/dist/wheels/blastgraph_core-1.0.0-py3-none-any.whl
+          if grep -rnE "https?://(fonts|cdn|unpkg|jsdelivr)|AKIA[0-9A-Z]{16}" web/dist web/src; then
+            echo "Found banned CDN URL or credential pattern in Cloud PWA"
+            exit 1
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

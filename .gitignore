@@ -41,3 +41,11 @@ samconfig.toml.local
 # Logs
 *.log
 *.log.*
+
+# Mode 1 Offline Local Persistence & Web Dependencies
+.blastgraph-cloud/
+.blastgraph-cloud.pid
+.venv_clean/
+clean_data/
+web/node_modules/
+web/dist/

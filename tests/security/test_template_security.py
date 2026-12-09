@@ -253,3 +253,17 @@ def test_template_cfn_intrinsics_handlers_and_samignore_packaging() -> None:
         "vendor",
     ):
         assert critical not in samignore_lines, f".samignore must not exclude {critical}"
+
+
+def test_teardown_script_enforces_identity_pagination_error_check_and_sam_notice() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    script = (repo_root / "scripts" / "teardown.ps1").read_text(encoding="utf-8")
+
+    assert "sts get-caller-identity" in script
+    assert "list-multipart-uploads" in script
+    assert "abort-multipart-upload" in script
+    assert "NextKeyMarker" in script
+    assert "NextVersionIdMarker" in script
+    assert "Quiet = $false" in script
+    assert "delParsed.Errors" in script
+    assert "aws-sam-cli-managed-default-samclisourcebucket" in script

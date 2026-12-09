@@ -1,0 +1,263 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.5",
+  "resource_changes": [
+    {
+      "address": "aws_vpc.prod_vpc",
+      "type": "aws_vpc",
+      "name": "prod_vpc",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "cidr_block": "10.20.0.0/16",
+          "enable_dns_hostnames": true
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_internet_gateway.igw",
+      "type": "aws_internet_gateway",
+      "name": "igw",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "vpc_id": "aws_vpc.prod_vpc"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_subnet.public_dmz",
+      "type": "aws_subnet",
+      "name": "public_dmz",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "vpc_id": "aws_vpc.prod_vpc",
+          "cidr_block": "10.20.1.0/24",
+          "map_public_ip_on_launch": true
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_subnet.private_db",
+      "type": "aws_subnet",
+      "name": "private_db",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "vpc_id": "aws_vpc.prod_vpc",
+          "cidr_block": "10.20.2.0/24",
+          "map_public_ip_on_launch": false
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_route_table.public_rt",
+      "type": "aws_route_table",
+      "name": "public_rt",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "vpc_id": "aws_vpc.prod_vpc",
+          "route": [
+            {
+              "cidr_block": "0.0.0.0/0",
+              "gateway_id": "aws_internet_gateway.igw"
+            }
+          ]
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_route_table_association.public_assoc",
+      "type": "aws_route_table_association",
+      "name": "public_assoc",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "subnet_id": "aws_subnet.public_dmz",
+          "route_table_id": "aws_route_table.public_rt"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_security_group.bastion_sg",
+      "type": "aws_security_group",
+      "name": "bastion_sg",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "bastion-ssh-open",
+          "vpc_id": "aws_vpc.prod_vpc",
+          "ingress": [
+            {
+              "protocol": "tcp",
+              "from_port": 22,
+              "to_port": 22,
+              "cidr_blocks": ["0.0.0.0/0"]
+            }
+          ],
+          "egress": [
+            {
+              "protocol": "-1",
+              "from_port": 0,
+              "to_port": 0,
+              "cidr_blocks": ["0.0.0.0/0"]
+            }
+          ]
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_security_group.staging_sg",
+      "type": "aws_security_group",
+      "name": "staging_sg",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "staging-rdp-open",
+          "vpc_id": "aws_vpc.prod_vpc",
+          "ingress": [
+            {
+              "protocol": "tcp",
+              "from_port": 3389,
+              "to_port": 3389,
+              "cidr_blocks": ["0.0.0.0/0"]
+            }
+          ],
+          "egress": [
+            {
+              "protocol": "-1",
+              "from_port": 0,
+              "to_port": 0,
+              "cidr_blocks": ["0.0.0.0/0"]
+            }
+          ]
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_security_group.rds_sg",
+      "type": "aws_security_group",
+      "name": "rds_sg",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "core-rds-sg",
+          "vpc_id": "aws_vpc.prod_vpc",
+          "ingress": [
+            {
+              "protocol": "tcp",
+              "from_port": 5432,
+              "to_port": 5432,
+              "cidr_blocks": ["10.20.1.0/24"]
+            }
+          ],
+          "egress": []
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_instance.bastion",
+      "type": "aws_instance",
+      "name": "bastion",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "instance_type": "t3.micro",
+          "subnet_id": "aws_subnet.public_dmz",
+          "associate_public_ip_address": true,
+          "vpc_security_group_ids": ["aws_security_group.bastion_sg"]
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_instance.staging_probe",
+      "type": "aws_instance",
+      "name": "staging_probe",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "instance_type": "t3.micro",
+          "subnet_id": "aws_subnet.public_dmz",
+          "vpc_security_group_ids": ["aws_security_group.staging_sg"]
+        },
+        "after_unknown": {
+          "associate_public_ip_address": true
+        },
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_db_subnet_group.db_subnets",
+      "type": "aws_db_subnet_group",
+      "name": "db_subnets",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "prod-db-subnets",
+          "subnet_ids": ["aws_subnet.private_db"]
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_db_instance.core_rds",
+      "type": "aws_db_instance",
+      "name": "core_rds",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "identifier": "prod-core-postgres",
+          "engine": "postgres",
+          "port": 5432,
+          "username": "pg_master",
+          "password": "SYNTHETIC_DEMO_PASSWORD_DO_NOT_LEAK",
+          "publicly_accessible": false,
+          "db_subnet_group_name": "aws_db_subnet_group.db_subnets",
+          "vpc_security_group_ids": ["aws_security_group.rds_sg"]
+        },
+        "after_unknown": {
+          "endpoint": true
+        },
+        "after_sensitive": {
+          "password": true
+        }
+      }
+    }
+  ]
+}

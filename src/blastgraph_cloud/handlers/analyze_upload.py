@@ -7,18 +7,16 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote_plus
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
-
-from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
-from blastgraph_cloud.adapters.s3_reader import S3PlanReader
-from blastgraph_cloud.adapters.s3_report_store import S3ReportStore
-from blastgraph_cloud.adapters.sns_notifier import SnsAlertNotifier
-from blastgraph_cloud.config import CloudConfig, load_config_from_env
+from blastgraph_cloud.config import CloudConfig, OperatingMode, load_config_from_env
 from blastgraph_cloud.processing.analyzer import analyze_with_pinned_core
 from blastgraph_cloud.processing.idempotency import (
     compute_idempotency_key,
     current_month_quota_pk,
+)
+from blastgraph_cloud.processing.ports import (
+    AlertNotifierPort,
+    PlanReaderPort,
+    ReportStorePort,
 )
 from blastgraph_cloud.processing.state_machine import (
     LeaseAcquireOutcome,
@@ -52,14 +50,28 @@ def _parse_event_time_ms(event_time: str | None, fallback_epoch: int) -> int:
         return fallback_epoch * 1000
 
 
+def _client_error_code(exc: Exception) -> str | None:
+    mro_names = {cls.__name__ for cls in type(exc).__mro__}
+    if "ClientError" not in mro_names:
+        return None
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        return str(resp.get("Error", {}).get("Code", "AWSClientError"))
+    return "AWSClientError"
+
+
+def _is_botocore_error(exc: Exception) -> bool:
+    return "BotoCoreError" in {cls.__name__ for cls in type(exc).__mro__}
+
+
 def process_s3_record(
     record: dict[str, Any],
     *,
     config: CloudConfig,
-    s3_reader: S3PlanReader,
-    report_store: S3ReportStore,
+    s3_reader: PlanReaderPort,
+    report_store: ReportStorePort,
     repo: StateRepository,
-    notifier: SnsAlertNotifier,
+    notifier: AlertNotifierPort,
     now_epoch: int | None = None,
 ) -> dict[str, Any]:
     """Process one S3 event record through validation, lease, pinned core, S3, and SNS."""
@@ -234,56 +246,69 @@ def process_s3_record(
         )
         return {"status": "REJECTED", "upload_id": upload_id, "error_code": exc.error_code}
 
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "AWSClientError")
-        if code in TRANSIENT_BOTO_CODES:
+    except Exception as exc:
+        code = _client_error_code(exc)
+        if code is not None:
+            if code in TRANSIENT_BOTO_CODES:
+                repo.mark_failed_transient(
+                    idempotency_key=idempotency_key,
+                    upload_id=upload_id,
+                    error_code=code,
+                    safe_reason="Transient AWS service error; eligible for retry.",
+                    ttl_epoch=ttl_epoch,
+                )
+                print(structured_log_line("FAILED_TRANSIENT", upload_id=upload_id, error_code=code))
+                raise
+            if code in {"NoSuchKey", "NoSuchVersion"}:
+                repo.mark_failed_permanent(
+                    idempotency_key=idempotency_key,
+                    upload_id=upload_id,
+                    error_code=code,
+                    safe_reason="Referenced S3 upload object or version no longer exists.",
+                    ttl_epoch=ttl_epoch,
+                )
+                print(structured_log_line("FAILED_PERMANENT", upload_id=upload_id, error_code=code))
+                return {"status": "FAILED_PERMANENT", "upload_id": upload_id, "error_code": code}
             repo.mark_failed_transient(
                 idempotency_key=idempotency_key,
                 upload_id=upload_id,
                 error_code=code,
-                safe_reason="Transient AWS service error; eligible for retry.",
+                safe_reason="Unhandled AWS client error.",
                 ttl_epoch=ttl_epoch,
             )
-            print(structured_log_line("FAILED_TRANSIENT", upload_id=upload_id, error_code=code))
             raise
-        if code in {"NoSuchKey", "NoSuchVersion"}:
-            repo.mark_failed_permanent(
+
+        if _is_botocore_error(exc):
+            repo.mark_failed_transient(
                 idempotency_key=idempotency_key,
                 upload_id=upload_id,
-                error_code=code,
-                safe_reason="Referenced S3 upload object or version no longer exists.",
+                error_code="BOTOCORE_TRANSIENT",
+                safe_reason=str(exc),
                 ttl_epoch=ttl_epoch,
             )
-            print(structured_log_line("FAILED_PERMANENT", upload_id=upload_id, error_code=code))
-            return {"status": "FAILED_PERMANENT", "upload_id": upload_id, "error_code": code}
-        repo.mark_failed_transient(
-            idempotency_key=idempotency_key,
-            upload_id=upload_id,
-            error_code=code,
-            safe_reason="Unhandled AWS client error.",
-            ttl_epoch=ttl_epoch,
-        )
-        raise
-
-    except BotoCoreError as exc:
-        repo.mark_failed_transient(
-            idempotency_key=idempotency_key,
-            upload_id=upload_id,
-            error_code="BOTOCORE_TRANSIENT",
-            safe_reason=str(exc),
-            ttl_epoch=ttl_epoch,
-        )
-        print(
-            structured_log_line(
-                "FAILED_TRANSIENT", upload_id=upload_id, error_code="BOTOCORE_TRANSIENT"
+            print(
+                structured_log_line(
+                    "FAILED_TRANSIENT", upload_id=upload_id, error_code="BOTOCORE_TRANSIENT"
+                )
             )
-        )
+            raise
+
         raise
 
 
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     """AWS Lambda entrypoint processing S3 ObjectCreated events."""
-    config = load_config_from_env()
+    config = load_config_from_env(default_mode=OperatingMode.AWS_CONNECTED)
+    if config.mode != OperatingMode.AWS_CONNECTED:
+        raise RuntimeError("Analyzer Lambda requires OperatingMode.AWS_CONNECTED.")
+
+    import boto3
+
+    from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
+    from blastgraph_cloud.adapters.s3_reader import S3PlanReader
+    from blastgraph_cloud.adapters.s3_report_store import S3ReportStore
+    from blastgraph_cloud.adapters.sns_notifier import SnsAlertNotifier
+
     s3_client = boto3.client("s3", region_name=config.region)
     ddb_resource = boto3.resource("dynamodb", region_name=config.region)
     sns_client = boto3.client("sns", region_name=config.region)

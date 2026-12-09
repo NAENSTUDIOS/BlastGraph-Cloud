@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BlastGraph Cloud — NAENSTUDIOS Static Showcase &amp; Offline Release Portal</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:;"
+    />
+    <link rel="stylesheet" href="./assets/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="badge-brand">NAENSTUDIOS</span>
+        <strong>BlastGraph Cloud v1.0</strong>
+        <span class="pill pill-info">STATIC GITHUB PAGES SHOWCASE</span>
+      </div>
+      <nav class="top-links" aria-label="Primary documentation links">
+        <a href="#browser-demo">Report Inspector</a>
+        <a href="#modes">Mode 1 vs Mode 2</a>
+        <a href="#install">Windows Offline Setup</a>
+        <a href="#aws-mode">AWS Deployment Docs</a>
+      </nav>
+    </header>
+
+    <main class="container">
+      <section class="honesty-banner" role="note" aria-label="Static hosting boundary notice">
+        <div class="banner-title">Static Showcase Boundary Notice (No Hosted Backend)</div>
+        <p>
+          GitHub Pages serves this static documentation and client-side artifact inspector only. It
+          <strong>does not</strong> execute the Python/SQLite Mode 1 Offline server or any Mode 2 AWS
+          Lambda backend. The interactive viewer below reads genuine pre-computed
+          <code>blastgraph-core</code> JSON reports via browser Fetch and verifies manifest provenance
+          in client memory.
+        </p>
+      </section>
+
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Obsidian Intelligence · Deterministic Terraform Plan Security</p>
+          <h1>Two Strictly Separated Execution Modes. Zero Live Account Scans.</h1>
+          <p class="lead">
+            BlastGraph Cloud wraps the pinned, zero-dependency Python core engine (<code>blastgraph-core==1.0.0</code>)
+            for dual-mode enterprise operation: a complete <strong>Mode 1 Offline</strong> loopback desktop
+            workbench with SQLite WAL persistence, or an opt-in <strong>Mode 2 AWS Connected</strong>
+            serverless SAM architecture under customer IAM control.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#browser-demo">Inspect Live Scenario Artifacts</a>
+            <a class="btn btn-secondary" href="#install">Run Mode 1 Offline on Windows</a>
+          </div>
+        </div>
+        <div class="hero-card">
+          <div class="kv"><span>Pinned Core Version</span><code>blastgraph-core 1.0.0</code></div>
+          <div class="kv"><span>Mode 1 Persistence</span><code>SQLite WAL + Local Store</code></div>
+          <div class="kv"><span>Mode 1 Network</span><code>127.0.0.1 Loopback Only</code></div>
+          <div class="kv"><span>Mode 2 Compute</span><code>arm64 Lambda + S3 + DDB</code></div>
+          <div class="kv"><span>AWS Account Scans</span><code>Never / Plans Only</code></div>
+        </div>
+      </section>
+
+      <section id="browser-demo" class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Read-Only Precomputed Report &amp; Manifest Inspector</h2>
+            <p class="sub">
+              Genuine engine outputs bundled statically under <code>./fixtures/</code> — selects paths,
+              findings, provenance pointers, and Engine 5 remediation patches without faking a backend API.
+            </p>
+          </div>
+          <div class="scenario-tabs" role="tablist" aria-label="Sample scenario selector">
+            <button type="button" class="tab-btn active" data-scenario="1" role="tab" aria-selected="true">
+              Scenario 1: Bastion → RDS
+            </button>
+            <button type="button" class="tab-btn" data-scenario="2" role="tab" aria-selected="false">
+              Scenario 2: Wildcard IAM → S3
+            </button>
+            <button type="button" class="tab-btn" data-scenario="3" role="tab" aria-selected="false">
+              Scenario 3: Hardened Baseline
+            </button>
+          </div>
+        </div>
+
+        <div id="demo-kpis" class="kpi-grid"></div>
+
+        <div class="split-grid">
+          <div class="subpanel">
+            <h3>Modeled Attack Paths &amp; Findings</h3>
+            <div id="demo-findings" class="stack"></div>
+          </div>
+          <div class="subpanel">
+            <h3>Remediation Controls &amp; Manifest Provenance</h3>
+            <div id="demo-remediation" class="stack"></div>
+            <div id="demo-manifest" class="manifest-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="modes" class="modes-grid">
+        <article id="install" class="panel">
+          <span class="pill pill-emerald">MODE 1 — COMPLETE OFFLINE (WINDOWS DESKTOP)</span>
+          <h2>Local Server, SQLite WAL &amp; React Workbench</h2>
+          <p class="sub">
+            Runs 100% disconnected inside <code>127.0.0.1:8765</code> with local Terraform plan
+            uploads, persistent SQLite history, local RBAC operators, and standalone HTML/JSON exports.
+          </p>
+          <pre class="codeblock"><code># Install offline from GitHub Release zip (no internet required)
+Expand-Archive .\BlastGraph-Cloud-v1.0.0-offline-win.zip -DestinationPath .\BlastGraph-Cloud
+cd .\BlastGraph-Cloud
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --no-index --find-links .\wheelhouse --no-deps blastgraph-core blastgraph-cloud
+
+# One-click launch &amp; safe shutdown
+.\Start-BlastGraph.ps1
+.\Stop-BlastGraph.ps1</code></pre>
+        </article>
+
+        <article id="aws-mode" class="panel">
+          <span class="pill pill-cyan">MODE 2 — AWS CONNECTED (OPT-IN SAM DEPLOY)</span>
+          <h2>Customer-Owned Serverless Deployment</h2>
+          <p class="sub">
+            Requires explicit <code>--mode AWS_CONNECTED</code> CLI selection and valid AWS SSO/STS
+            credentials. Zero silent fallback from offline mode, zero public API Gateway or Function URLs.
+          </p>
+          <pre class="codeblock"><code># Guided AWS deployment (requires explicit operator confirmation &amp; samconfig.toml)
+cd .\BlastGraph-Cloud
+.\scripts\validate.ps1
+.\scripts\deploy.ps1
+
+# Authenticated CLI analysis workflow against deployed SAM stack
+blastgraph-cloud --mode AWS_CONNECTED --profile secops upload .\plan.json --authorizer UploadAuthorizer --confirm-reviewed</code></pre>
+        </article>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>NAENSTUDIOS BlastGraph Cloud v1.0.0 · Obsidian Intelligence · Static GitHub Pages Build</span>
+    </footer>
+    <script src="./assets/app.js"></script>
+  </body>
+</html>

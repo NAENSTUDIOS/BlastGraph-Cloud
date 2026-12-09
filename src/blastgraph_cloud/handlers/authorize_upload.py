@@ -10,11 +10,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-import boto3
-from botocore.config import Config as BotoConfig
-
-from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
-from blastgraph_cloud.config import CloudConfig, load_config_from_env
+from blastgraph_cloud.config import CloudConfig, OperatingMode, load_config_from_env
 from blastgraph_cloud.processing.idempotency import current_month_quota_pk
 from blastgraph_cloud.processing.state_machine import StateRepository
 from blastgraph_cloud.security.object_key_validation import validate_upload_object_key
@@ -166,7 +162,15 @@ def authorize_upload_request(
 
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     """IAM-invoked Lambda entrypoint vending 5-minute presigned S3 POST forms."""
-    config = load_config_from_env()
+    config = load_config_from_env(default_mode=OperatingMode.AWS_CONNECTED)
+    if config.mode != OperatingMode.AWS_CONNECTED:
+        raise RuntimeError("UploadAuthorizer Lambda requires OperatingMode.AWS_CONNECTED.")
+
+    import boto3
+    from botocore.config import Config as BotoConfig
+
+    from blastgraph_cloud.adapters.dynamodb_repository import DynamoDbStateRepository
+
     s3_client = boto3.client(
         "s3",
         region_name=config.region,

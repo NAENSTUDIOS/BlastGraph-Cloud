@@ -9,7 +9,7 @@ BlastGraph Cloud validates authorized Terraform saved plan uploads (`uploads/<uu
 ## Strict Boundaries
 
 - **Files Only:** Never scans live AWS accounts, never collects customer IAM credentials for scanning, never runs Terraform, and never deploys fixes.
-- **No Duplicated Engines:** Pins `vendor/blastgraph_core-1.0.0-py3-none-any.whl` (`SHA-256: def00b29b2948c6b12053d1a8112f9c187611f2d976bc6bf40b13389f8f6a3d5`).
+- **No Duplicated Engines:** Pins `vendor/blastgraph_core-1.0.0-py3-none-any.whl` (`SHA-256: 176bfafdc5d84372d86b0786dfac90067bcc83c6fb8334cc0761af6ecf02c9a7`).
 - **No Public V1 API:** Zero API Gateway, Lambda Function URL, EC2, NAT Gateway, ALB, RDS, or Bedrock resources. `UploadAuthorizerFunction` is invoked strictly via AWS IAM (`lambda:InvokeFunction`).
 - **Least Privilege:** Authorizer presigns `uploads/*` only (`300s`, `<= 5 MiB`, `AES256`, `x-amz-checksum-sha256`); Analyzer reads only `uploads/*`, writes only `reports/*`, updates only its own DynamoDB table, publishes only to its own SNS topic, and writes logs to explicit 7-day CloudWatch LogGroups.
 
@@ -32,18 +32,33 @@ flowchart LR
 
 ---
 
-## Windows PowerShell Quick Start (Local Validation Only)
+## Windows PowerShell Quick Start
 
-> **Note:** Local tests run 100% mocked/stubbed via `botocore.stub` with zero AWS credentials or deployment.
+> **Dual-Mode Architecture:** BlastGraph Cloud defaults to **Mode 1 (`OFFLINE`)** with zero AWS credentials or internet calls, and supports **Mode 2 (`AWS_CONNECTED`)** via explicit `--mode AWS_CONNECTED` CLI flags against customer-deployed SAM infrastructure (zero silent fallback between modes).
 
 ```powershell
 cd .\BlastGraph-Cloud
 
-# 1. Run full lint, parity, reliability, security, and template validation suite
+# 1. Sync pinned core wheel, Pyodide runtime, and fixtures & build Serverless GitHub Pages PWA
+.\scripts\sync_web_assets.ps1
+cd .\web; npm run typecheck; npm test; npm run build; cd ..
+
+# 2. Validate Python backend parity, offline SQLite/HTTP & SAM security tests
 .\scripts\validate.ps1
 
-# 2. Local CLI preflight validation (pinned core)
-.\.venv\Scripts\python.exe -m blastgraph_cloud.cli validate .\tests\fixtures\scenario_1_bastion_to_rds.json
+# 3. Optional Windows Loopback Desktop Server Launch (alternative to GitHub Pages PWA)
+.\Start-BlastGraph.ps1
+.\Stop-BlastGraph.ps1
+
+# 4. Mode 1 Offline CLI analysis (persists to SQLite WAL + exports JSON & HTML)
+.\.venv\Scripts\python.exe -m blastgraph_cloud.cli analyze .\tests\fixtures\scenario_1_bastion_to_rds.json --out .\local_out
+
+# 5. Package Offline Windows Release Archive (.zip + .sha256)
+.\scripts\package_offline.ps1
+
+# 6. Optional local RBAC operator provisioning (-RequireAuth on Start-BlastGraph.ps1)
+$env:BG_ADMIN_PW = "ReplaceWithStrongPassword!"
+.\.venv\Scripts\python.exe -m blastgraph_cloud.cli create-operator admin-1 --role ADMIN --password-env BG_ADMIN_PW
 ```
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/COST_MODEL.md](docs/COST_MODEL.md), and [docs/TEARDOWN.md](docs/TEARDOWN.md) before authorizing any deployment.
+See [docs/GITHUB-FIRST-MIGRATION-ASSESSMENT.md](docs/GITHUB-FIRST-MIGRATION-ASSESSMENT.md), [docs/OFFLINE-INSTALL.md](docs/OFFLINE-INSTALL.md), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md), [docs/COST_MODEL.md](docs/COST_MODEL.md), [docs/TEARDOWN.md](docs/TEARDOWN.md), and [docs/SBOM-AND-LICENSES.md](docs/SBOM-AND-LICENSES.md). GitHub Pages deploys the complete serverless browser-native PWA (`web/dist` using Pyodide WASM + IndexedDB); AWS Connected mode (`--mode AWS_CONNECTED`) remains strictly separate and never embeds secrets in frontend code.

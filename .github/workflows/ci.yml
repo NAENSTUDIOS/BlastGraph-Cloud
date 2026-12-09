@@ -1,4 +1,4 @@
-name: BlastGraph Cloud CI (Mocked & Template Security Only)
+name: BlastGraph Cloud CI (Tests, Browser PWA Build, Hygiene & SAM Lint)
 
 on:
   push:
@@ -6,11 +6,10 @@ on:
   pull_request:
     branches: [main]
 
-# Deny all GITHUB_TOKEN permissions unless explicitly granted to a job.
 permissions: {}
 
 jobs:
-  cloud-tests:
+  cloud-python-and-sam:
     permissions:
       contents: read
 
@@ -28,12 +27,12 @@ jobs:
       - name: Install pinned dependencies (offline/mocked tests only)
         run: python -m pip install -r requirements-dev.txt
 
-      - name: Lint check
+      - name: Lint and format check
         run: |
           ruff check src tests cli
           ruff format --check src tests cli
 
-      - name: Run unit, parity, reliability, security, and template validation tests
+      - name: Run unit, parity, reliability, security, offline SQLite/HTTP, and template tests
         run: pytest -v
 
       - name: Verify SAM template structure with AWS SAM CLI (no deploy)
@@ -41,3 +40,48 @@ jobs:
 
       - name: Validate SAM template
         run: sam validate --template-file infrastructure/template.yaml --lint
+
+  cloud-web-and-pwa:
+    permissions:
+      contents: read
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Sync pinned wheel & fixtures for PWA build
+        run: |
+          mkdir -p web/public/wheels web/public/scenarios web/public/pyodide
+          cp vendor/blastgraph_core-1.0.0-py3-none-any.whl web/public/wheels/
+          cp tests/fixtures/*.json web/public/scenarios/
+
+      - name: Install, test, and build Cloud Offline PWA
+        working-directory: web
+        run: |
+          npm ci
+          npm install --no-save pyodide@0.27.5
+          cp node_modules/pyodide/pyodide.* node_modules/pyodide/python_stdlib.zip node_modules/pyodide/pyodide-lock.json public/pyodide/
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Secret, AWS endpoint, & external CDN hygiene check across UI & PWA
+        run: |
+          test -f web/dist/index.html
+          test -f web/dist/manifest.webmanifest
+          test -f web/dist/sw.js
+          test -f web/dist/pyodide/pyodide.asm.wasm
+          test -f web/dist/wheels/blastgraph_core-1.0.0-py3-none-any.whl
+          if grep -rnE "https?://(fonts|cdn|unpkg|jsdelivr)|AKIA[0-9A-Z]{16}" web/src web/index.html web/public; then
+            echo "Found banned CDN URL or AWS key pattern in Cloud PWA"
+            exit 1
+          fi
