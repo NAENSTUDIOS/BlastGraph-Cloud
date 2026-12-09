@@ -1,0 +1,163 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.9.5",
+  "resource_changes": [
+    {
+      "address": "aws_vpc.app_vpc",
+      "type": "aws_vpc",
+      "name": "app_vpc",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "cidr_block": "10.30.0.0/16"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_subnet.lambda_private",
+      "type": "aws_subnet",
+      "name": "lambda_private",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "vpc_id": "aws_vpc.app_vpc",
+          "cidr_block": "10.30.10.0/24",
+          "map_public_ip_on_launch": false
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role.lambda_exec_role",
+      "type": "aws_iam_role",
+      "name": "lambda_exec_role",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "etl-lambda-exec-role",
+          "assume_role_policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.lambda_wildcard",
+      "type": "aws_iam_role_policy",
+      "name": "lambda_wildcard",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "etl-wildcard-policy",
+          "role": "aws_iam_role.lambda_exec_role",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"WildcardS3AndAssume\",\"Effect\":\"Allow\",\"Action\":[\"s3:*\",\"sts:AssumeRole\"],\"Resource\":\"*\"}]}"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role.data_admin_role",
+      "type": "aws_iam_role",
+      "name": "data_admin_role",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "data-admin-role",
+          "assume_role_policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::123456789012:root\"},\"Action\":\"sts:AssumeRole\"}]}"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_iam_role_policy.data_admin_policy",
+      "type": "aws_iam_role_policy",
+      "name": "data_admin_policy",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "data-admin-full-access",
+          "role": "aws_iam_role.data_admin_role",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"AdminSecretsAndS3\",\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"secretsmanager:GetSecretValue\"],\"Resource\":\"*\"}]}"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_lambda_function.etl_worker",
+      "type": "aws_lambda_function",
+      "name": "etl_worker",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "function_name": "etl-ingest-worker",
+          "runtime": "python3.12",
+          "role": "aws_iam_role.lambda_exec_role",
+          "vpc_config": {
+            "subnet_ids": ["aws_subnet.lambda_private"]
+          }
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_s3_bucket.finance_datalake",
+      "type": "aws_s3_bucket",
+      "name": "finance_datalake",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "bucket": "naen-synthetic-finance-datalake"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_s3_bucket_public_access_block.finance_pab",
+      "type": "aws_s3_bucket_public_access_block",
+      "name": "finance_pab",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "bucket": "aws_s3_bucket.finance_datalake",
+          "block_public_acls": true,
+          "block_public_policy": true,
+          "ignore_public_acls": true,
+          "restrict_public_buckets": true
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    },
+    {
+      "address": "aws_secretsmanager_secret.api_master_secret",
+      "type": "aws_secretsmanager_secret",
+      "name": "api_master_secret",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "synthetic/prod/payment-signing-key"
+        },
+        "after_unknown": {},
+        "after_sensitive": {}
+      }
+    }
+  ]
+}

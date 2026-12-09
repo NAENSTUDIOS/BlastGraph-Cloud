@@ -400,6 +400,7 @@ function InnerEmbeddedAttackGraphCanvas({
           })()}
 
           <div
+            id="blastgraph-canvas-wrapper"
             ref={canvasWrapperRef}
             className={`obsidian-canvas-grid relative ${heightClass} min-h-[240px] w-full overflow-hidden`}
           >

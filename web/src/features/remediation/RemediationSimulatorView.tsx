@@ -5,6 +5,7 @@ import { ExecutiveVerdictBanner } from "../../shared/components/ObsidianPrimitiv
 import { EmbeddedAttackGraphCanvas } from "../graph/AttackGraphView";
 
 export function RemediationSimulatorView() {
+  const activeJob = useCloudStore((s) => s.activeJob);
   const activeBundle = useCloudStore((s) => s.activeBundle);
   const simulatedBundle = useCloudStore((s) => s.simulatedBundle);
   const selectedControlIds = useCloudStore((s) => s.selectedControlIds);
@@ -34,10 +35,19 @@ export function RemediationSimulatorView() {
     );
   }
 
-  const canSimulate = !requireAuth || (operator !== null && operator.role !== "AUDITOR");
+  const isExternalImport = Boolean(activeJob?.upload_id.startsWith("external-"));
+  const canSimulate =
+    (!requireAuth || (operator !== null && operator.role !== "AUDITOR")) && !isExternalImport;
   const baseRem = activeBundle.report.remediation;
   const activeRem = simulatedBundle?.report.remediation ?? baseRem;
   const candidates = baseRem.candidates ?? [];
+
+  const optimalKey = [...(baseRem.selected_control_ids ?? [])].sort().join("|");
+  const currentKey = [...selectedControlIds].sort().join("|");
+  const displaySolverStatus =
+    simulatedBundle && baseRem.status === "OPTIMAL" && currentKey === optimalKey && optimalKey.length > 0
+      ? "OPTIMAL"
+      : activeRem.status;
 
   const beforePaths =
     activeBundle.report.graph.confirmed_path_count ??
@@ -79,7 +89,7 @@ export function RemediationSimulatorView() {
               Remediation Cut-Set Diff Sandbox
             </h1>
             <span className="rounded border border-emerald-600/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
-              SOLVER: {activeRem.status} · Cost {activeRem.total_cost}
+              SOLVER: {displaySolverStatus} · Cost {activeRem.total_cost}
             </span>
             <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-800 dark:text-amber-300">
               SIMULATION ONLY — NO INFRASTRUCTURE MODIFIED

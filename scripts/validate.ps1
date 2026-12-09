@@ -11,15 +11,15 @@ if (-not (Test-Path $VenvPython)) {
 }
 
 Write-Output "=== 1. Ruff Lint Check ==="
-& $VenvPython -m ruff check (Join-Path $RepoRoot "src") (Join-Path $RepoRoot "tests") (Join-Path $RepoRoot "cli") $EntryFile
+& $VenvPython -m ruff check (Join-Path $RepoRoot "src") (Join-Path $RepoRoot "tests") (Join-Path $RepoRoot "cli") (Join-Path $RepoRoot "core\src") (Join-Path $RepoRoot "core\tests") $EntryFile
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== 1b. Ruff Format Check ==="
-& $VenvPython -m ruff format --check (Join-Path $RepoRoot "src") (Join-Path $RepoRoot "tests") (Join-Path $RepoRoot "cli") $EntryFile
+& $VenvPython -m ruff format --check (Join-Path $RepoRoot "src") (Join-Path $RepoRoot "tests") (Join-Path $RepoRoot "cli") (Join-Path $RepoRoot "core\src") (Join-Path $RepoRoot "core\tests") $EntryFile
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Output "=== 2. Pytest Unit, Parity, Security & Template Tests ==="
-& $VenvPython -m pytest -v (Join-Path $RepoRoot "tests")
+Write-Output "=== 2. Pytest Core + Cloud Suites ==="
+& $VenvPython -m pytest -v (Join-Path $RepoRoot "core\tests") (Join-Path $RepoRoot "tests")
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Output "=== 3. SAM CLI Check (Optional if SAM installed) ==="

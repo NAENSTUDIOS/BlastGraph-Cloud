@@ -31,20 +31,15 @@ New-Item -ItemType Directory -Force -Path (Join-Path $StageRoot "web") | Out-Nul
 New-Item -ItemType Directory -Force -Path (Join-Path $StageRoot "tests\fixtures") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $StageRoot "docs") | Out-Null
 
-$BuilderPython = $PythonExe
+$WheelOutDir = Join-Path $StageRoot "wheelhouse"
 $hasSetuptools = Test-Path (Join-Path $RepoRoot ".venv\Lib\site-packages\setuptools")
-if (-not $hasSetuptools) {
-    $SiblingPython = Join-Path $RepoRoot "..\BlastGraph\.venv\Scripts\python.exe"
-    if (Test-Path $SiblingPython) {
-        $BuilderPython = $SiblingPython
-    } else {
-        throw "setuptools is required to build blastgraph-cloud wheel cleanly offline."
-    }
+if ($hasSetuptools) {
+    & $PythonExe -m pip wheel --no-deps --no-build-isolation --wheel-dir $WheelOutDir .
+    if ($LASTEXITCODE -ne 0) { throw "Failed to build blastgraph-cloud wheel." }
+} else {
+    & $PythonExe (Join-Path $RepoRoot "scripts\build_pure_wheel.py") $RepoRoot --wheel-dir $WheelOutDir
+    if ($LASTEXITCODE -ne 0) { throw "Failed to build blastgraph-cloud wheel via pure-Python builder." }
 }
-
-# Build blastgraph-cloud pure-Python wheel + include pinned blastgraph-core wheel
-& $BuilderPython -m pip wheel --no-deps --no-build-isolation --wheel-dir (Join-Path $StageRoot "wheelhouse") .
-if ($LASTEXITCODE -ne 0) { throw "Failed to build blastgraph-cloud wheel." }
 Copy-Item -Force (Join-Path $RepoRoot "vendor\blastgraph_core-1.0.0-py3-none-any.whl") (Join-Path $StageRoot "wheelhouse\")
 Copy-Item -Force (Join-Path $RepoRoot "vendor\blastgraph_core-1.0.0-py3-none-any.whl") (Join-Path $StageRoot "vendor\")
 

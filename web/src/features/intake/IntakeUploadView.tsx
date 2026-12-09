@@ -8,6 +8,7 @@ import {
   FileWarning,
   Lock,
   Play,
+  Shield,
   ShieldCheck,
   Sparkles,
   Square,
@@ -29,6 +30,29 @@ const SAMPLE_SCENARIOS = [
   { id: "scenario_3_hardened_baseline.json", label: "Scenario 3: Hardened Baseline" },
 ] as const;
 
+const SAMPLE_SYNTHETIC_TELEMETRY: Record<string, unknown> = {
+  cloudtrail_trails: [
+    {
+      name: "synthetic-org-trail",
+      management_events: true,
+      read_write_type: "All",
+      data_events_s3: false,
+    },
+  ],
+  vpc_flow_logs: [
+    {
+      name: "synthetic-vpc-flow",
+      enabled: true,
+      traffic_type: "ALL",
+    },
+  ],
+  required_fields_logged: ["userIdentity", "sourceIPAddress", "eventTime", "srcaddr", "dstport"],
+  detection_rules: [
+    { rule_id: "DET-IAM-ASSUME", matches_actions: ["sts:AssumeRole"], status: "ACTIVE" },
+    { rule_id: "DET-NET-SSH", matches_actions: ["tcp/22"], status: "ACTIVE" },
+  ],
+};
+
 export function IntakeUploadView() {
   const backendMode = useCloudStore((s) => s.backendMode);
   const authToken = useCloudStore((s) => s.authToken);
@@ -39,6 +63,7 @@ export function IntakeUploadView() {
   const resetLiveStages = useCloudStore((s) => s.resetLiveStages);
   const cancelActiveJob = useCloudStore((s) => s.cancelActiveJob);
   const applyCompletedJobResult = useCloudStore((s) => s.applyCompletedJobResult);
+  const importExternalReport = useCloudStore((s) => s.importExternalReport);
   const refreshWorkspaceData = useCloudStore((s) => s.refreshWorkspaceData);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
   const pushToast = useCloudStore((s) => s.pushToast);
@@ -52,6 +77,8 @@ export function IntakeUploadView() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pdfInspection, setPdfInspection] = useState<PdfInspectionResult | null>(null);
+  const [selectedReportFile, setSelectedReportFile] = useState<File | null>(null);
+  const [selectedManifestFile, setSelectedManifestFile] = useState<File | null>(null);
 
   const isAuditor = requireAuth && operator?.role === "AUDITOR";
   const needsLogin = requireAuth && !operator;
@@ -127,6 +154,33 @@ export function IntakeUploadView() {
     setPlanName(file.name);
     setPlanText(text);
     pushToast({ tone: "info", title: `Loaded ${file.name}`, detail: `${file.size} bytes ready for preflight.` });
+  }
+
+  async function handleExternalReportImport(): Promise<void> {
+    if (!selectedReportFile) {
+      setErrorMsg("Select a BlastGraph report.json or report .pdf file first.");
+      return;
+    }
+    setErrorMsg(null);
+    let reportBytes: Uint8Array = new Uint8Array(await selectedReportFile.arrayBuffer());
+    const lower = selectedReportFile.name.toLowerCase();
+    if (
+      lower.endsWith(".pdf") ||
+      (reportBytes.length >= 5 && reportBytes[0] === 0x25 && reportBytes[1] === 0x50)
+    ) {
+      const pdfRes = await inspectUploadedPdf(selectedReportFile.name, reportBytes);
+      if (!pdfRes.jsonBytes) {
+        const msg = `PDF '${selectedReportFile.name}' did not contain an embedded BlastGraph report JSON payload.`;
+        setErrorMsg(msg);
+        pushToast({ tone: "error", title: "Report PDF missing JSON", detail: msg });
+        return;
+      }
+      reportBytes = pdfRes.jsonBytes;
+    }
+    const manifestBytes = selectedManifestFile
+      ? new Uint8Array(await selectedManifestFile.arrayBuffer())
+      : null;
+    await importExternalReport(reportBytes, manifestBytes, selectedReportFile.name);
   }
 
   async function handleLoadSample(filename: string): Promise<void> {
@@ -255,6 +309,21 @@ export function IntakeUploadView() {
         </div>
       )}
 
+      {/* Guided 5-Step Workflow Banner */}
+      <div className="obsidian-panel rounded-lg border p-3.5 text-xs">
+        <div className="font-semibold text-slate-900 dark:text-slate-100">
+          Workflow:{" "}
+          <span className="font-normal text-slate-600 dark:text-slate-300">
+            1. Save Terraform JSON plan (or PDF) → 2. Offline preflight &amp; redaction → 3. Watch live stages → 4. Inspect graph, IAM, VPC &amp; remediation → 5. Verify &amp; export
+          </span>
+        </div>
+        <div className="mt-2">
+          <code className="inline-block max-w-full rounded border border-slate-300 bg-slate-100 px-2.5 py-1 font-mono text-[11px] break-all text-cyan-800 dark:border-slate-800 dark:bg-slate-950 dark:text-cyan-300">
+            terraform plan -out=tfplan &amp;&amp; terraform show -json tfplan &gt; plan.json
+          </code>
+        </div>
+      </div>
+
       {/* Bundled Sample Plan Quick Loader */}
       <div className="obsidian-panel flex flex-wrap items-center gap-2 rounded-lg border p-3">
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300">
@@ -340,6 +409,26 @@ export function IntakeUploadView() {
                   if (f) void handleTelemetryFile(f);
                 }}
               />
+              <button
+                type="button"
+                onClick={() => {
+                  setTelemetryName("sample_synthetic_telemetry.json");
+                  setTelemetryText(JSON.stringify(SAMPLE_SYNTHETIC_TELEMETRY, null, 2));
+                  pushToast({
+                    tone: "info",
+                    title: "Loaded sample synthetic telemetry",
+                    detail: "Engine 6 will evaluate CloudTrail + Flow Log coverage on submit.",
+                  });
+                }}
+                className="rounded border border-cyan-600/40 bg-cyan-500/10 px-2.5 py-1 text-[11px] font-semibold text-cyan-800 hover:bg-cyan-500/20 dark:text-cyan-300"
+              >
+                Load Synthetic Sample Telemetry
+              </button>
+              {telemetryName && (
+                <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                  Active: {telemetryName}
+                </span>
+              )}
               {telemetryName && (
                 <button
                   type="button"
@@ -440,13 +529,25 @@ export function IntakeUploadView() {
                   Detected resources: {pdfInspection.detectedResources.slice(0, 8).join(", ")}
                 </div>
               )}
-              <p className="text-[11px] text-slate-700 dark:text-slate-300">
-                Readable PDF text inspected without an embedded <code className="font-mono">terraform show -json</code> payload. Engines 1–7 require structured Terraform plan JSON to model attack paths honestly.
-              </p>
-              {pdfInspection.extractedText && (
-                <pre className="max-h-32 overflow-auto rounded border border-slate-300 bg-white p-2 font-mono text-[10px] text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
-                  {pdfInspection.extractedText.slice(0, 2000)}
-                </pre>
+              {pdfInspection.kind === "blastgraph_report_json" && pdfInspection.jsonBytes ? (
+                <button
+                  type="button"
+                  onClick={() => void importExternalReport(pdfInspection.jsonBytes!, null, pdfInspection.filename)}
+                  className="w-full rounded-md bg-cyan-700 py-1.5 text-xs font-semibold text-white hover:bg-cyan-600"
+                >
+                  Open Extracted BlastGraph Report
+                </button>
+              ) : (
+                <>
+                  <p className="text-[11px] text-slate-700 dark:text-slate-300">
+                    Readable PDF text inspected without an embedded <code className="font-mono">terraform show -json</code> payload. Engines 1–7 require structured Terraform plan JSON to model attack paths honestly.
+                  </p>
+                  {pdfInspection.extractedText && (
+                    <pre className="max-h-32 overflow-auto rounded border border-slate-300 bg-white p-2 font-mono text-[10px] text-slate-800 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                      {pdfInspection.extractedText.slice(0, 2000)}
+                    </pre>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -524,6 +625,80 @@ export function IntakeUploadView() {
               ))}
             </ol>
           )}
+        </div>
+      </div>
+
+      {/* External Report + Manifest WebCrypto SHA-256 Verifier */}
+      <div className="obsidian-panel rounded-lg border p-5">
+        <div className="flex items-center gap-2">
+          <Shield className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Import &amp; Verify External BlastGraph Report + Manifest
+          </h2>
+        </div>
+        <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+          Inspect any exported <code className="font-mono">report.json</code> (or report PDF) from CLI, SQLite server, or Mode 2 AWS S3, and verify its RFC 8785 SHA-256 checksum locally via WebCrypto against <code className="font-mono">manifest.json</code>.
+        </p>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 text-xs md:grid-cols-3 md:items-end">
+          <div>
+            <label htmlFor="ext-report-file" className="block font-medium text-slate-700 dark:text-slate-200">
+              1. Report File (.json / .pdf)
+            </label>
+            <div className="mt-1.5 flex items-center gap-2">
+              <input
+                id="ext-report-file"
+                type="file"
+                accept=".json,.pdf,application/json,application/pdf"
+                className="sr-only"
+                onChange={(e) => setSelectedReportFile(e.target.files?.[0] ?? null)}
+              />
+              <label
+                htmlFor="ext-report-file"
+                className="inline-flex cursor-pointer items-center rounded border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                Select report (.json / .pdf)
+              </label>
+              <span className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                {selectedReportFile ? selectedReportFile.name : "None selected"}
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="ext-manifest-file" className="block font-medium text-slate-700 dark:text-slate-200">
+              2. Optional Manifest (manifest.json)
+            </label>
+            <div className="mt-1.5 flex items-center gap-2">
+              <input
+                id="ext-manifest-file"
+                type="file"
+                accept=".json,application/json"
+                className="sr-only"
+                onChange={(e) => setSelectedManifestFile(e.target.files?.[0] ?? null)}
+              />
+              <label
+                htmlFor="ext-manifest-file"
+                className="inline-flex cursor-pointer items-center rounded border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+              >
+                Select manifest.json
+              </label>
+              <span className="truncate font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                {selectedManifestFile ? selectedManifestFile.name : "Optional"}
+              </span>
+            </div>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              disabled={!selectedReportFile || submitting}
+              onClick={() => void handleExternalReportImport()}
+              className="w-full rounded-md bg-cyan-700 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-600 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Verify SHA-256 &amp; Open Report
+            </button>
+          </div>
         </div>
       </div>
     </div>

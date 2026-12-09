@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { useCloudStore } from "../app/store";
 import { inspectUploadedPdf } from "../shared/utils/pdfPlanExtractor";
+import { encodeCanonicalJcs, verifyExternalReportImport } from "../shared/utils/reportVerification";
 
 const SAMPLE_BUNDLE = {
   report: {
@@ -472,5 +473,61 @@ describe("BlastGraph Cloud Browser-Native Persistence & Adapters", () => {
     Object.defineProperty(file, "arrayBuffer", { value: async () => pdfBytes.buffer });
     fireEvent.change(input, { target: { files: [file] } });
     expect(await screen.findByText(/Loaded: cloud_plan\.pdf/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Load Synthetic Sample Telemetry/i }));
+    expect(await screen.findByText(/Active: sample_synthetic_telemetry\.json/i)).toBeInTheDocument();
+  });
+
+  it("verifies external report + manifest SHA-256 and renders DetectionMatrixView + SOLVER: OPTIMAL parity", async () => {
+    const enc = new TextEncoder();
+    const canonicalBytes = enc.encode(encodeCanonicalJcs(SAMPLE_BUNDLE.report));
+    const digestBuf = await crypto.subtle.digest("SHA-256", canonicalBytes);
+    const reportSha = Array.from(new Uint8Array(digestBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const reportBytes = enc.encode(JSON.stringify(SAMPLE_BUNDLE.report));
+    const manifestBytes = enc.encode(
+      JSON.stringify({
+        schema_version: "1.0.0",
+        core_version: "1.0.0",
+        report_schema_version: "1.0.0",
+        input_sha256: "a".repeat(64),
+        report_sha256: reportSha,
+        canonicalization: "RFC8785-JCS",
+        timestamp: "2026-12-09T00:00:00Z",
+        checksum_scope: "Canonical bytes",
+      }),
+    );
+
+    const verified = await verifyExternalReportImport(reportBytes, manifestBytes);
+    expect(verified.hashStatus).toBe("VERIFIED");
+
+    const unverified = await verifyExternalReportImport(reportBytes, null);
+    expect(unverified.hashStatus).toBe("UNVERIFIED_NO_MANIFEST");
+
+    useCloudStore.setState({
+      activeSection: "detection",
+      activeBundle: verified.bundle as never,
+      simulatedBundle: {
+        ...verified.bundle,
+        report: {
+          ...verified.bundle.report,
+          remediation: {
+            ...verified.bundle.report.remediation,
+            status: "APPROXIMATE",
+          },
+        },
+      } as never,
+      selectedControlIds: ["REM-001"],
+      backendMode: "browser-native",
+      requireAuth: false,
+      operator: { operator_id: "default-local", role: "ADMIN", auth_method: "LOCAL", mode: "OFFLINE" },
+    });
+    render(<App />);
+    expect(await screen.findByText(/2D Detection Telemetry Coverage Matrix/i)).toBeInTheDocument();
+    expect(screen.getByText(/NOT_EVALUATED \(NO FIXTURE\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Remediation Sim/i }));
+    expect(await screen.findByText(/SOLVER: OPTIMAL/i)).toBeInTheDocument();
   });
 });

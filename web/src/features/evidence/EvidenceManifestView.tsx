@@ -7,6 +7,8 @@ export function EvidenceManifestView() {
   const activeJob = useCloudStore((s) => s.activeJob);
   const backendMode = useCloudStore((s) => s.backendMode);
   const storageLabel = backendMode === "browser-native" ? "IndexedDB" : "SQLite";
+  const importedHashStatus = useCloudStore((s) => s.importedHashStatus);
+  const importedStatusNote = useCloudStore((s) => s.importedStatusNote);
   const auditEvents = useCloudStore((s) => s.auditEvents);
   const exportActiveArtifact = useCloudStore((s) => s.exportActiveArtifact);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
@@ -37,7 +39,7 @@ export function EvidenceManifestView() {
 
         {activeJob && activeJob.state === "COMPLETED" && (
           <div className="flex flex-wrap items-center gap-2">
-            {(["html", "json", "manifest", "summary"] as const).map((fmt) => (
+            {(["html", "json", "manifest", "summary", "svg"] as const).map((fmt) => (
               <button
                 key={fmt}
                 type="button"
@@ -68,6 +70,21 @@ export function EvidenceManifestView() {
       ) : (
         <>
           {/* Cryptographic Manifest */}
+          {importedHashStatus !== "NONE" && importedStatusNote && (
+            <div
+              role="status"
+              className={`rounded-xl border px-4 py-3 text-xs ${
+                importedHashStatus === "VERIFIED"
+                  ? "border-emerald-600/40 bg-emerald-50 text-emerald-950 dark:border-emerald-500/40 dark:bg-emerald-950/25 dark:text-emerald-100"
+                  : importedHashStatus === "HASH_MISMATCH"
+                    ? "border-rose-600/40 bg-rose-50 text-rose-950 dark:border-rose-500/40 dark:bg-rose-950/25 dark:text-rose-100"
+                    : "border-amber-600/40 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/25 dark:text-amber-100"
+              }`}
+            >
+              <strong className="font-mono">IMPORT STATUS: {importedHashStatus}</strong> — {importedStatusNote}
+            </div>
+          )}
+
           <div className="obsidian-panel space-y-3 rounded-xl border p-4">
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
               <FileCheck2 className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />

@@ -20,8 +20,7 @@ Copy-Item -Force (Join-Path $RepoRoot "tests\fixtures\*.json") $ScenarioDestDir
 
 $CandidatePyodideDirs = @(
     (Join-Path $RepoRoot "web\node_modules\pyodide"),
-    (Join-Path $RepoRoot "..\BlastGraph\web\node_modules\pyodide"),
-    (Join-Path $RepoRoot "..\BlastGraph\web\public\pyodide")
+    (Join-Path $RepoRoot "web\public\pyodide")
 )
 
 $PyodideSrc = $CandidatePyodideDirs | Where-Object { Test-Path (Join-Path $_ "pyodide.asm.wasm") } | Select-Object -First 1

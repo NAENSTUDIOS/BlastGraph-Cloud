@@ -29,11 +29,11 @@ jobs:
 
       - name: Lint and format check
         run: |
-          ruff check src tests cli
-          ruff format --check src tests cli
+          ruff check src tests cli core/src core/tests
+          ruff format --check src tests cli core/src core/tests
 
-      - name: Run unit, parity, reliability, security, offline SQLite/HTTP, and template tests
-        run: pytest -v
+      - name: Run core engine, AST boundary, unit, parity, reliability, security, offline SQLite/HTTP, and template tests
+        run: pytest -v core/tests tests
 
       - name: Verify SAM template structure with AWS SAM CLI (no deploy)
         uses: aws-actions/setup-sam@v2

@@ -31,6 +31,7 @@ import { JobsHistoryView } from "../jobs/JobsHistoryView";
 import { RemediationSimulatorView } from "../remediation/RemediationSimulatorView";
 import { AuthAndModeView } from "../settings/AuthAndModeView";
 import { VpcNetworkView } from "../vpc/VpcNetworkView";
+import { DetectionMatrixView } from "../detection/DetectionMatrixView";
 
 const NAV_ITEMS: { id: CloudSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -40,6 +41,7 @@ const NAV_ITEMS: { id: CloudSection; label: string; icon: typeof LayoutDashboard
   { id: "findings", label: "Findings", icon: ShieldAlert },
   { id: "iam", label: "IAM Governance", icon: UserCheck },
   { id: "vpc", label: "VPC & Network", icon: Network },
+  { id: "detection", label: "Detection Matrix", icon: Activity },
   { id: "remediation", label: "Remediation Sim", icon: SlidersHorizontal },
   { id: "evidence", label: "Evidence & Export", icon: FileCheck2 },
   { id: "settings", label: "Auth & Mode", icon: KeyRound },
@@ -102,6 +104,8 @@ export function CloudShell() {
         return <IamGovernanceView />;
       case "vpc":
         return <VpcNetworkView />;
+      case "detection":
+        return <DetectionMatrixView />;
       case "remediation":
         return <RemediationSimulatorView />;
       case "evidence":

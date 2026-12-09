@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { cloudRuntime, type RuntimeBackendMode } from "../services/runtimeBackend";
+import { buildBrowserCloudHtmlReport } from "../services/browserHtmlExporter";
 import type { PersistedBackupBundle } from "../services/contracts";
+import { verifyExternalReportImport } from "../shared/utils/reportVerification";
 import type {
   AnalysisBundle,
   AuditEventRecord,
@@ -19,6 +21,7 @@ export type CloudSection =
   | "findings"
   | "iam"
   | "vpc"
+  | "detection"
   | "remediation"
   | "evidence"
   | "settings";
@@ -106,6 +109,8 @@ interface CloudWorkbenchState {
   simulatedBundle: AnalysisBundle | null;
   viewMode: "current" | "simulated";
   selectedControlIds: string[];
+  importedHashStatus: "NONE" | "VERIFIED" | "UNVERIFIED_NO_MANIFEST" | "HASH_MISMATCH";
+  importedStatusNote: string | null;
 
   selectedPathId: string | null;
   playbackStepIndex: number;
@@ -134,10 +139,15 @@ interface CloudWorkbenchState {
   resetLiveStages: (stages?: JobStageEvent[]) => void;
   cancelActiveJob: () => void;
   applyCompletedJobResult: (job: CloudJobRecord, bundle: AnalysisBundle) => void;
+  importExternalReport: (
+    reportBytes: Uint8Array,
+    manifestBytes?: Uint8Array | null,
+    sourceLabel?: string,
+  ) => Promise<void>;
   openJob: (job: CloudJobRecord) => Promise<void>;
   runSimulation: (controlIds: string[]) => Promise<void>;
   setViewMode: (mode: "current" | "simulated") => void;
-  exportActiveArtifact: (format: "json" | "manifest" | "summary" | "html") => Promise<void>;
+  exportActiveArtifact: (format: "json" | "manifest" | "summary" | "html" | "svg") => Promise<void>;
   triggerCleanup: () => Promise<void>;
   exportBackupBundle: () => Promise<void>;
   importBackupBundle: (rawJson: string) => Promise<void>;
@@ -184,6 +194,8 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
     simulatedBundle: null,
     viewMode: "current",
     selectedControlIds: [],
+    importedHashStatus: "NONE",
+    importedStatusNote: null,
 
     selectedPathId: null,
     playbackStepIndex: 0,
@@ -345,7 +357,59 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
         frozenPositions: null,
         measuredSizes: {},
         liveStages: job.stages ?? [],
+        importedHashStatus: job.upload_id.startsWith("external-") ? get().importedHashStatus : "NONE",
+        importedStatusNote: job.upload_id.startsWith("external-") ? get().importedStatusNote : null,
       });
+    },
+
+    importExternalReport: async (reportBytes, manifestBytes, sourceLabel = "external-report.json") => {
+      set({ busyAction: "Verifying report SHA-256..." });
+      try {
+        const res = await verifyExternalReportImport(reportBytes, manifestBytes);
+        const nowEpoch = Math.floor(Date.now() / 1000);
+        const syntheticJob: CloudJobRecord = {
+          upload_id: `external-${nowEpoch}`,
+          filename: sourceLabel,
+          mode: res.bundle.summary.mode === "SIMULATED" ? "OFFLINE" : (get().health?.mode ?? "OFFLINE"),
+          operator_id: get().operator?.operator_id ?? "local-import",
+          state: "COMPLETED",
+          error_code: null,
+          safe_reason: null,
+          input_sha256: res.bundle.manifest.input_sha256,
+          report_sha256: res.bundle.manifest.report_sha256,
+          report_prefix: "external://imported-report",
+          summary: res.bundle.summary,
+          stages: [],
+          created_at: nowEpoch,
+          updated_at: nowEpoch,
+          last_event_time_ms: nowEpoch * 1000,
+          expires_at: nowEpoch + 604800,
+        };
+        set({
+          importedHashStatus: res.hashStatus,
+          importedStatusNote: res.statusMessage,
+        });
+        get().applyCompletedJobResult(syntheticJob, res.bundle);
+        set({ activeSection: "graph" });
+        get().pushToast({
+          tone:
+            res.hashStatus === "VERIFIED"
+              ? "success"
+              : res.hashStatus === "HASH_MISMATCH"
+                ? "error"
+                : "warning",
+          title: `Report Imported (${res.hashStatus})`,
+          detail: res.statusMessage,
+        });
+      } catch (err) {
+        get().pushToast({
+          tone: "error",
+          title: "Report import failed",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        set({ busyAction: null });
+      }
     },
 
     openJob: async (job) => {
@@ -414,9 +478,52 @@ export const useCloudStore = create<CloudWorkbenchState>((set, get) => {
 
     exportActiveArtifact: async (format) => {
       const job = get().activeJob;
+      const bundle = get().activeBundle;
+      if (!bundle && !job) return;
+      if (format === "svg") {
+        const svgEl =
+          typeof document !== "undefined"
+            ? document.querySelector("#blastgraph-canvas-wrapper svg.react-flow__edges")
+            : null;
+        const label = job?.filename ?? "blastgraph";
+        const sha = bundle?.manifest.report_sha256.slice(0, 12) ?? "offline";
+        const serialized = svgEl
+          ? new XMLSerializer().serializeToString(svgEl)
+          : `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="80"><text x="16" y="40">BlastGraph ${label} (${sha})</text></svg>`;
+        const blob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
+        const fname = `${job?.upload_id ?? "blastgraph"}-topology.svg`;
+        triggerBlobDownload(fname, blob);
+        get().pushToast({ tone: "success", title: `Downloaded ${fname}`, detail: "Vector topology exported." });
+        return;
+      }
       if (!job) return;
       set({ busyAction: `Exporting ${format.toUpperCase()}...` });
       try {
+        if (job.upload_id.startsWith("external-") && bundle) {
+          let blob: Blob;
+          let fname = `${job.upload_id}-report.json`;
+          if (format === "html") {
+            const html = buildBrowserCloudHtmlReport(bundle, {
+              uploadId: job.upload_id,
+              filename: job.filename,
+              mode: job.mode,
+              runtimeLabel: "Imported Report Verification",
+            });
+            blob = new Blob([html], { type: "text/html;charset=utf-8" });
+            fname = `${job.upload_id}-report.html`;
+          } else if (format === "manifest") {
+            blob = new Blob([JSON.stringify(bundle.manifest, null, 2)], { type: "application/json" });
+            fname = `${job.upload_id}-manifest.json`;
+          } else if (format === "summary") {
+            blob = new Blob([JSON.stringify(bundle.summary, null, 2)], { type: "application/json" });
+            fname = `${job.upload_id}-report-summary.json`;
+          } else {
+            blob = new Blob([JSON.stringify(bundle.report, null, 2)], { type: "application/json" });
+          }
+          triggerBlobDownload(fname, blob);
+          get().pushToast({ tone: "success", title: `Downloaded ${fname}`, detail: "Exported from active workspace." });
+          return;
+        }
         const file = await cloudRuntime.downloadJobArtifact(job.upload_id, format, get().authToken);
         triggerBlobDownload(file.filename, file.blob);
         get().pushToast({
