@@ -237,7 +237,7 @@ _tel = bytes(_bg_telemetry_bytes.to_py()) if _bg_telemetry_bytes is not None els
 _cfg = json.loads(_bg_config_json) if _bg_config_json else {}
 if _tel is not None:
     try:
-        _cfg["telemetry"] = json.loads(_tel.decode("utf-8"))
+        _cfg["telemetry_fixture"] = json.loads(_tel.decode("utf-8"))
     except Exception:
         raise BlastGraphValidationError("INVALID_TELEMETRY_JSON", "Telemetry attachment must be valid UTF-8 JSON.")
 _controls = json.loads(_bg_controls_json)
