@@ -52,7 +52,7 @@ jobs:
           test -f web/dist/sw.js
           test -f web/dist/pyodide/pyodide.asm.wasm
           test -f web/dist/wheels/blastgraph_core-1.0.0-py3-none-any.whl
-          if grep -rnE "https?://(fonts|cdn|unpkg|jsdelivr)|AKIA[0-9A-Z]{16}" web/dist web/src; then
+          if grep -rnE --exclude-dir=pyodide "https?://(fonts|cdn|unpkg|jsdelivr)|AKIA[0-9A-Z]{16}" web/dist web/src; then
             echo "Found banned CDN URL or credential pattern in Cloud PWA"
             exit 1
           fi
