@@ -14,6 +14,7 @@ export function AuthAndModeView() {
   const signOut = useCloudStore((s) => s.signOut);
   const exportBackupBundle = useCloudStore((s) => s.exportBackupBundle);
   const clearLocalWorkspace = useCloudStore((s) => s.clearLocalWorkspace);
+  const pushToast = useCloudStore((s) => s.pushToast);
 
   const [operatorId, setOperatorId] = useState("");
   const [password, setPassword] = useState("");
@@ -87,7 +88,14 @@ export function AuthAndModeView() {
                   <button
                     type="button"
                     onClick={() => {
-                      cloudRuntime.getConfigService().updateConfig({ workspaceLabel: workspaceLabel.trim() || "Local Browser Workspace" });
+                      const nextLabel = workspaceLabel.trim() || "Local Browser Workspace";
+                      cloudRuntime.getConfigService().updateConfig({ workspaceLabel: nextLabel });
+                      setWorkspaceLabel(nextLabel);
+                      pushToast({
+                        tone: "success",
+                        title: "Saved workspace label",
+                        detail: nextLabel,
+                      });
                     }}
                     className="rounded-md bg-cyan-700 px-3 py-1.5 font-semibold text-white hover:bg-cyan-600"
                   >

@@ -21,6 +21,7 @@ export function EvidenceInspector({ bundle }: { bundle: AnalysisBundle }) {
   const selectNode = useCloudStore((s) => s.selectNode);
   const selectEdge = useCloudStore((s) => s.selectEdge);
   const selectFinding = useCloudStore((s) => s.selectFinding);
+  const setActiveSection = useCloudStore((s) => s.setActiveSection);
   const runSimulation = useCloudStore((s) => s.runSimulation);
   const pushToast = useCloudStore((s) => s.pushToast);
 
@@ -115,6 +116,39 @@ export function EvidenceInspector({ bundle }: { bundle: AnalysisBundle }) {
             <div>Sensitive: {node.sensitive ? "Yes" : "No"}</div>
             <div>Unknowns: {node.unknown ? "after_unknown present" : "Resolved"}</div>
           </div>
+          {(() => {
+            const nodeFindings = report.findings.filter(
+              (f) =>
+                f.provenance.resource_address === node.resource_address ||
+                f.affected_addresses.includes(node.resource_address),
+            );
+            if (nodeFindings.length === 0) return null;
+            return (
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-bold tracking-wider text-slate-600 uppercase dark:text-slate-400">
+                  Linked Findings ({nodeFindings.length})
+                </div>
+                {nodeFindings.map((nf) => (
+                  <button
+                    key={nf.finding_id}
+                    type="button"
+                    onClick={() => {
+                      selectFinding(nf.finding_id);
+                      setActiveSection("findings");
+                    }}
+                    className="obsidian-card block w-full rounded border px-2.5 py-1.5 text-left hover:border-cyan-500/60"
+                  >
+                    <div className="font-mono text-[10px] font-bold text-rose-700 dark:text-rose-300">
+                      {nf.severity} · {nf.rule_id}
+                    </div>
+                    <div className="text-[11px] font-medium text-slate-900 dark:text-slate-100">
+                      {nf.title}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -241,6 +275,12 @@ export function EvidenceInspector({ bundle }: { bundle: AnalysisBundle }) {
             value={finding.provenance.json_pointer}
             onCopied={onCopied}
           />
+          {finding.affected_addresses.length > 0 && (
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">Affected Resources: </span>
+              <span className="font-mono">{finding.affected_addresses.join(", ")}</span>
+            </div>
+          )}
         </div>
       )}
     </aside>

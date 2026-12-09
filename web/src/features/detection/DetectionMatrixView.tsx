@@ -1,4 +1,5 @@
-import { Activity } from "lucide-react";
+import { useState } from "react";
+import { Activity, GitBranch } from "lucide-react";
 import { useCloudStore } from "../../app/store";
 import type { DetectionStatus } from "../../shared/types/cloudTypes";
 
@@ -23,6 +24,8 @@ function StatusCell({ status }: { status: DetectionStatus }) {
 export function DetectionMatrixView() {
   const activeBundle = useCloudStore((s) => s.activeBundle);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
+  const selectEdge = useCloudStore((s) => s.selectEdge);
+  const [statusFilter, setStatusFilter] = useState<"ALL" | DetectionStatus>("ALL");
 
   if (!activeBundle) {
     return (
@@ -78,7 +81,34 @@ export function DetectionMatrixView() {
         </span>
       </div>
 
-      <section className="obsidian-panel rounded-xl border p-4">
+      <section className="obsidian-panel space-y-3 rounded-xl border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {(["ALL", "NOT_COVERED", "PARTIAL", "COVERED", "NOT_EVALUATED"] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`rounded border px-2 py-0.5 font-mono font-semibold ${
+                  statusFilter === st
+                    ? "border-cyan-500 bg-cyan-500/15 text-cyan-800 dark:text-cyan-300"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+            Showing{" "}
+            {
+              report.detection_matrix.rows.filter((r) =>
+                statusFilter === "ALL" ? true : r.overall_status === statusFilter,
+              ).length
+            }{" "}
+            of {report.detection_matrix.rows.length} hop(s)
+          </span>
+        </div>
         <div className="overflow-x-auto rounded border border-slate-200 dark:border-slate-800">
           <table className="w-full border-collapse text-left text-xs">
             <thead className="border-b border-slate-200 bg-slate-100 text-[11px] text-slate-700 uppercase dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
@@ -90,17 +120,26 @@ export function DetectionMatrixView() {
                 <th scope="col" className="px-3 py-2">Req. Fields</th>
                 <th scope="col" className="px-3 py-2">Rules</th>
                 <th scope="col" className="px-3 py-2">Overall</th>
+                <th scope="col" className="px-3 py-2 text-right">Graph</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {report.detection_matrix.rows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-6 text-center text-slate-600 dark:text-slate-400">
-                    No active attack edges present in this model.
-                  </td>
-                </tr>
-              ) : (
-                report.detection_matrix.rows.map((row) => (
+              {(() => {
+                const visibleRows = report.detection_matrix.rows.filter((r) =>
+                  statusFilter === "ALL" ? true : r.overall_status === statusFilter,
+                );
+                if (visibleRows.length === 0) {
+                  return (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-6 text-center text-slate-600 dark:text-slate-400">
+                        {report.detection_matrix.rows.length === 0
+                          ? "No active attack edges present in this model."
+                          : "No hops match the selected detection status filter."}
+                      </td>
+                    </tr>
+                  );
+                }
+                return visibleRows.map((row) => (
                   <tr key={row.edge_id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
                     <td className="px-3 py-2 font-mono text-[11px] break-all text-slate-900 dark:text-slate-100">
                       {row.edge_id}
@@ -123,9 +162,22 @@ export function DetectionMatrixView() {
                     <td className="px-3 py-2">
                       <StatusCell status={row.overall_status} />
                     </td>
+                    <td className="px-3 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectEdge(row.edge_id);
+                          setActiveSection("graph");
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-700 hover:underline dark:text-cyan-300"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        Graph
+                      </button>
+                    </td>
                   </tr>
-                ))
-              )}
+                ));
+              })()}
             </tbody>
           </table>
         </div>

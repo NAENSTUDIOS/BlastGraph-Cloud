@@ -58,6 +58,7 @@ export function DashboardView() {
   const importExternalReport = useCloudStore((s) => s.importExternalReport);
   const runSimulation = useCloudStore((s) => s.runSimulation);
   const exportActiveArtifact = useCloudStore((s) => s.exportActiveArtifact);
+  const runAutoBaselineDemo = useCloudStore((s) => s.runAutoBaselineDemo);
   const pushToast = useCloudStore((s) => s.pushToast);
 
   const [quickBusy, setQuickBusy] = useState(false);
@@ -344,7 +345,7 @@ export function DashboardView() {
                       </p>
                       <p className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
                         {topPath
-                          ? topPath.node_ids.join(" → ")
+                          ? `${Math.max(0, topPath.node_ids.length - 1)} hop(s) · Target: ${topPath.target_node_id} · ${topPath.classification}`
                           : `Indeterminate paths: ${report.graph.indeterminate_path_count ?? 0}`}
                       </p>
                     </div>
@@ -534,13 +535,25 @@ export function DashboardView() {
               <p className="mt-2 text-xs font-medium text-slate-700 dark:text-slate-200">
                 No Terraform plans analyzed yet in this local workspace.
               </p>
-              <button
-                type="button"
-                onClick={() => setActiveSection("intake")}
-                className="mt-3 rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-600"
-              >
-                Upload First Plan
-              </button>
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("intake")}
+                  className="rounded-md bg-cyan-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-cyan-600"
+                >
+                  Upload First Plan
+                </button>
+                {backendMode === "browser-native" && (
+                  <button
+                    type="button"
+                    disabled={autoDemoRunning}
+                    onClick={() => void runAutoBaselineDemo()}
+                    className="obsidian-card rounded-md border px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Run Baseline Demo
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <div className="mt-3 overflow-x-auto">

@@ -102,11 +102,25 @@ export function CommandPaletteModal({
         run: () => setActiveSection("vpc"),
       },
       {
+        id: "sec-det",
+        category: "Section",
+        title: "Detection Telemetry Coverage Matrix",
+        subtitle: "Engine 6 CloudTrail, VPC Flow Log & rule coverage",
+        run: () => setActiveSection("detection"),
+      },
+      {
         id: "sec-ev",
         category: "Section",
         title: "Evidence, Manifest & Export",
         subtitle: "RFC 8785 digests, audit log & HTML/JSON downloads",
         run: () => setActiveSection("evidence"),
+      },
+      {
+        id: "sec-settings",
+        category: "Section",
+        title: "Workspace Privacy, Session & Mode Settings",
+        subtitle: "Theme, IndexedDB backup & OFFLINE vs AWS_CONNECTED mode",
+        run: () => setActiveSection("settings"),
       },
     ];
 

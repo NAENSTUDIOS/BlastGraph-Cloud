@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowUpDown, Search, ShieldAlert } from "lucide-react";
+import { ArrowUpDown, GitBranch, Info, Search, ShieldAlert } from "lucide-react";
 import { useCloudStore } from "../../app/store";
 import type { FindingData } from "../../shared/types/cloudTypes";
 import { EvidenceInspector } from "../inspector/EvidenceInspector";
@@ -30,14 +30,25 @@ export function FindingsExplorerView() {
   const viewMode = useCloudStore((s) => s.viewMode);
   const selectedFindingId = useCloudStore((s) => s.selectedFindingId);
   const selectFinding = useCloudStore((s) => s.selectFinding);
+  const selectPath = useCloudStore((s) => s.selectPath);
+  const selectNode = useCloudStore((s) => s.selectNode);
   const setActiveSection = useCloudStore((s) => s.setActiveSection);
 
   const [search, setSearch] = useState("");
   const [sevFilter, setSevFilter] = useState("ALL");
   const [classFilter, setClassFilter] = useState("ALL");
+  const [engineFilter, setEngineFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState<"severity" | "rule_id">("severity");
 
   const bundle = viewMode === "simulated" && simulatedBundle ? simulatedBundle : activeBundle;
+
+  const engineOptions = useMemo(() => {
+    const engines = new Set<string>();
+    for (const f of bundle?.report.findings ?? []) {
+      engines.add(f.engine);
+    }
+    return ["ALL", ...Array.from(engines).sort()];
+  }, [bundle]);
 
   const filtered = useMemo(() => {
     const items = bundle?.report.findings ?? [];
@@ -45,18 +56,20 @@ export function FindingsExplorerView() {
     return items
       .filter((f) => (sevFilter === "ALL" ? true : f.severity === sevFilter))
       .filter((f) => (classFilter === "ALL" ? true : f.classification === classFilter))
+      .filter((f) => (engineFilter === "ALL" ? true : f.engine === engineFilter))
       .filter((f) =>
         q
           ? f.title.toLowerCase().includes(q) ||
             f.rule_id.toLowerCase().includes(q) ||
-            f.provenance.resource_address.toLowerCase().includes(q)
+            f.provenance.resource_address.toLowerCase().includes(q) ||
+            f.affected_addresses.some((addr) => addr.toLowerCase().includes(q))
           : true,
       )
       .sort((a, b) => {
         if (sortBy === "rule_id") return a.rule_id.localeCompare(b.rule_id);
         return (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9);
       });
-  }, [bundle, search, sevFilter, classFilter, sortBy]);
+  }, [bundle, search, sevFilter, classFilter, engineFilter, sortBy]);
 
   if (!bundle) {
     return (
@@ -85,6 +98,12 @@ export function FindingsExplorerView() {
         <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
           Every finding preserves honest semantic classification and exact Terraform JSON Pointers.
         </p>
+        <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+          <Info className="h-3.5 w-3.5 text-cyan-600 dark:text-cyan-400" />
+          <span>
+            <strong>Severity</strong> measures potential impact magnitude; <strong>Confidence / Classification</strong> reflects how resolved vs <code className="font-mono">after_unknown</code> the Terraform attributes are.
+          </span>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-300 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
@@ -129,6 +148,19 @@ export function FindingsExplorerView() {
           ))}
         </select>
 
+        <select
+          aria-label="Filter by engine"
+          value={engineFilter}
+          onChange={(e) => setEngineFilter(e.target.value)}
+          className="rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+        >
+          {engineOptions.map((eng) => (
+            <option key={eng} value={eng}>
+              Engine: {eng}
+            </option>
+          ))}
+        </select>
+
         <button
           type="button"
           onClick={() => setSortBy(sortBy === "severity" ? "rule_id" : "severity")}
@@ -148,53 +180,82 @@ export function FindingsExplorerView() {
           ) : (
             filtered.map((f) => {
               const pathCtx = getFindingPathContext(f);
+              const pid = typeof f.evidence?.path_id === "string" ? f.evidence.path_id : null;
+              const matchedNode = bundle.report.graph.nodes.find(
+                (n) =>
+                  n.resource_address === f.provenance.resource_address ||
+                  f.affected_addresses.includes(n.resource_address),
+              );
+              const canJumpToGraph = Boolean(pid || matchedNode);
+
               return (
-                <button
+                <div
                   key={f.finding_id}
-                  type="button"
-                  onClick={() => selectFinding(f.finding_id)}
-                  className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
+                  className={`rounded-lg border p-3.5 transition-colors ${
                     selectedFindingId === f.finding_id
                       ? "border-cyan-500 bg-cyan-500/10"
                       : "border-slate-300 bg-white hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800/50"
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                          f.severity === "CRITICAL"
-                            ? "bg-rose-500/20 text-rose-800 dark:text-rose-200"
-                            : f.severity === "HIGH"
-                              ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
-                              : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
-                        }`}
-                      >
-                        {f.severity}
-                      </span>
-                      <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
-                        {f.rule_id}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                        {f.finding_id}
+                  <button
+                    type="button"
+                    onClick={() => selectFinding(f.finding_id)}
+                    className="w-full text-left"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                            f.severity === "CRITICAL"
+                              ? "bg-rose-500/20 text-rose-800 dark:text-rose-200"
+                              : f.severity === "HIGH"
+                                ? "bg-orange-500/20 text-orange-800 dark:text-orange-200"
+                                : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                          }`}
+                        >
+                          {f.severity}
+                        </span>
+                        <span className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                          {f.rule_id}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                          {f.finding_id} · {f.confidence} conf.
+                        </span>
+                      </div>
+                      <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+                        {f.classification}
                       </span>
                     </div>
-                    <span className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-                      {f.classification}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    {f.title}
-                  </div>
-                  {pathCtx && (
-                    <div className="mt-1 font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
-                      {pathCtx}
+                    <div className="mt-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {f.title}
+                    </div>
+                    {pathCtx && (
+                      <div className="mt-1 font-mono text-[11px] text-cyan-800 dark:text-cyan-300">
+                        {pathCtx}
+                      </div>
+                    )}
+                    <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                      {f.provenance.resource_address} · {f.provenance.json_pointer}
+                    </div>
+                  </button>
+                  {canJumpToGraph && (
+                    <div className="mt-2 flex justify-end border-t border-slate-200/70 pt-2 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectFinding(f.finding_id);
+                          if (pid) selectPath(pid);
+                          if (matchedNode) selectNode(matchedNode.id);
+                          setActiveSection("graph");
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-cyan-600/40 px-2 py-0.5 text-[11px] font-medium text-cyan-800 hover:bg-cyan-50 dark:text-cyan-300 dark:hover:bg-cyan-950/35"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        Inspect in Attack Graph
+                      </button>
                     </div>
                   )}
-                  <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-300">
-                    {f.provenance.resource_address} · {f.provenance.json_pointer}
-                  </div>
-                </button>
+                </div>
               );
             })
           )}

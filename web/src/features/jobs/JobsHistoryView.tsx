@@ -8,6 +8,7 @@ const STATE_OPTIONS = ["ALL", "COMPLETED", "PROCESSING", "REJECTED", "FAILED_TRA
 
 export function JobsHistoryView() {
   const jobs = useCloudStore((s) => s.jobs);
+  const activeJob = useCloudStore((s) => s.activeJob);
   const jobStateFilter = useCloudStore((s) => s.jobStateFilter);
   const jobSearchQuery = useCloudStore((s) => s.jobSearchQuery);
   const authToken = useCloudStore((s) => s.authToken);
@@ -84,6 +85,7 @@ export function JobsHistoryView() {
                 className="sr-only"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = "";
                   if (file) {
                     void file.text().then((txt) => importBackupBundle(txt));
                   }
@@ -194,10 +196,22 @@ export function JobsHistoryView() {
               </tr>
             ) : (
               jobs.map((job) => (
-                <tr key={job.upload_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                <tr
+                  key={job.upload_id}
+                  className={
+                    activeJob?.upload_id === job.upload_id
+                      ? "bg-cyan-500/10"
+                      : "hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  }
+                >
                   <td className="px-4 py-3">
-                    <div className="font-mono font-medium text-slate-900 dark:text-slate-100">
-                      {job.filename}
+                    <div className="flex items-center gap-2 font-mono font-medium text-slate-900 dark:text-slate-100">
+                      <span>{job.filename}</span>
+                      {activeJob?.upload_id === job.upload_id && (
+                        <span className="rounded bg-cyan-600/20 px-1.5 py-0.5 text-[9px] font-bold text-cyan-800 dark:text-cyan-300">
+                          ACTIVE
+                        </span>
+                      )}
                     </div>
                     <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
                       {job.upload_id}
