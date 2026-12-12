@@ -9,7 +9,7 @@ BlastGraph Cloud validates authorized Terraform saved plan uploads (`uploads/<uu
 ## Strict Boundaries
 
 - **Files Only:** Never scans live AWS accounts, never collects customer IAM credentials for scanning, never runs Terraform, and never deploys fixes.
-- **No Duplicated Engines:** Pins `vendor/blastgraph_core-1.0.0-py3-none-any.whl` (`SHA-256: 176bfafdc5d84372d86b0786dfac90067bcc83c6fb8334cc0761af6ecf02c9a7`).
+- **No Duplicated Engines:** Pins `vendor/blastgraph_core-1.0.0-py3-none-any.whl` (`SHA-256: fa2ea3bdb7e01d0c7e19cb9b150ae1dbcee0110ad94e37bebb3c97c4d94734ae`).
 - **No Public V1 API:** Zero API Gateway, Lambda Function URL, EC2, NAT Gateway, ALB, RDS, or Bedrock resources. `UploadAuthorizerFunction` is invoked strictly via AWS IAM (`lambda:InvokeFunction`).
 - **Least Privilege:** Authorizer presigns `uploads/*` only (`300s`, `<= 5 MiB`, `AES256`, `x-amz-checksum-sha256`); Analyzer reads only `uploads/*`, writes only `reports/*`, updates only its own DynamoDB table, publishes only to its own SNS topic, and writes logs to explicit 7-day CloudWatch LogGroups.
 

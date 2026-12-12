@@ -172,6 +172,23 @@ def _match_resource(
     return (not matched) if negated else matched
 
 
+def _fully_denied_in_document(stmts: list[Any], actions: list[str]) -> bool:
+    """True when an unconditional Deny on Resource '*' in the same document covers every action."""
+    if not actions:
+        return False
+    for other in stmts:
+        if not isinstance(other, dict) or other.get("Effect") != "Deny" or other.get("Condition"):
+            continue
+        if "NotAction" in other or "NotResource" in other:
+            continue
+        if "*" not in _as_str_list(other.get("Resource")):
+            continue
+        d_acts = _as_str_list(other.get("Action"))
+        if d_acts and all(_match_action(d_acts, a) for a in actions):
+            return True
+    return False
+
+
 def _extract_principals(stmt: dict[str, Any]) -> tuple[list[str], bool]:
     """Return (principal_patterns, is_not_principal)."""
     if "NotPrincipal" in stmt:
@@ -775,8 +792,32 @@ def analyze_iam_governance(compiled: CompiledPlan) -> IamGovernanceReport:
         for idx, stmt in enumerate(stmts):
             if not isinstance(stmt, dict) or stmt.get("Effect") != "Allow":
                 continue
+            if "NotAction" in stmt and "Action" not in stmt:
+                # Allow + NotAction grants everything EXCEPT the listed actions: near-admin
+                # when the resource scope is '*'.
+                na_resources = _as_str_list(stmt.get("Resource"))
+                if "*" in na_resources and "NotResource" not in stmt:
+                    conditioned = bool(stmt.get("Condition"))
+                    findings.append(
+                        IamHygieneFinding(
+                            rule_id="BG-IAM-NOTACTION-001",
+                            title="Allow with NotAction on Resource '*' (near-admin grant)",
+                            severity=Severity.HIGH,
+                            confidence=Confidence.MEDIUM if conditioned else Confidence.HIGH,
+                            resource_address=perm.address,
+                            json_pointer=perm.provenance.json_pointer,
+                            explanation=(
+                                f"Statement {idx} in '{perm.address}' allows every action except "
+                                f"{_as_str_list(stmt.get('NotAction'))} on Resource '*'."
+                            ),
+                            recommendation="Replace Allow+NotAction with an explicit allow-list of required actions and scoped resource ARNs.",
+                        )
+                    )
+                continue
             actions = _as_str_list(stmt.get("Action"))
             resources = _as_str_list(stmt.get("Resource"))
+            if _fully_denied_in_document(stmts, actions):
+                continue  # unconditional same-document Deny negates this Allow
             acts_low = {a.lower() for a in actions}
             has_wildcard_action = "*" in acts_low or any(a.endswith(":*") for a in acts_low)
             has_wildcard_resource = "*" in resources

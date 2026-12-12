@@ -68,6 +68,52 @@ NETWORK_RESOURCE_KIND_MAP: dict[str, str] = {
 
 IDENTITY_RESOURCE_TYPES: frozenset[str] = frozenset({"aws_iam_role", "aws_iam_user"})
 
+# Resource types for which at least one engine has modeled semantics. Any other type is
+# carried as an opaque asset and MUST be reported as unsupported (never implied safe).
+SUPPORTED_RESOURCE_TYPES: frozenset[str] = frozenset(
+    {
+        "aws_db_instance",
+        "aws_db_subnet_group",
+        "aws_dynamodb_table",
+        "aws_iam_instance_profile",
+        "aws_iam_policy",
+        "aws_iam_role",
+        "aws_iam_role_policy",
+        "aws_iam_role_policy_attachment",
+        "aws_iam_user",
+        "aws_iam_user_policy",
+        "aws_iam_user_policy_attachment",
+        "aws_instance",
+        "aws_internet_gateway",
+        "aws_kms_key",
+        "aws_lambda_function",
+        "aws_launch_template",
+        "aws_main_route_table_association",
+        "aws_nat_gateway",
+        "aws_network_acl",
+        "aws_network_acl_association",
+        "aws_network_acl_rule",
+        "aws_organizations_policy",
+        "aws_rds_cluster",
+        "aws_route",
+        "aws_route_table",
+        "aws_route_table_association",
+        "aws_s3_bucket",
+        "aws_s3_bucket_acl",
+        "aws_s3_bucket_policy",
+        "aws_s3_bucket_public_access_block",
+        "aws_secretsmanager_secret",
+        "aws_security_group",
+        "aws_security_group_rule",
+        "aws_sqs_queue",
+        "aws_subnet",
+        "aws_vpc",
+        "aws_vpc_endpoint",
+        "aws_vpc_security_group_egress_rule",
+        "aws_vpc_security_group_ingress_rule",
+    }
+)
+
 
 @dataclass(frozen=True)
 class CompiledPlan:
