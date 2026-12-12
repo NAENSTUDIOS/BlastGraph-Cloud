@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
-from blastgraph.compiler.compiler import CompiledPlan
+from blastgraph.compiler.compiler import SUPPORTED_RESOURCE_TYPES, CompiledPlan
 from blastgraph.detection.coverage import DetectionReport
 from blastgraph.graph.builder import AttackGraph
 from blastgraph.iam.evaluator import SUPPORTED_IAM_SEMANTIC_SUBSET, IamGovernanceReport
@@ -365,6 +365,90 @@ def _synthesize_findings(
                 provenance=primary_prov,
                 affected_addresses=affected,
                 unknown=(path.classification == Classification.INDETERMINATE),
+            )
+        )
+
+    # 1b. Direct internet exposure findings (reachability does not require a critical target)
+    exposed_seen: set[str] = set()
+    for edge in graph.edges:
+        if edge.source_id != "internet:public" or edge.relation_type != "NETWORK_REACHABLE":
+            continue
+        target = node_by_id.get(edge.target_id)
+        if target is None or target.node_type not in {"compute", "database", "lambda"}:
+            continue
+        if edge.target_id in exposed_seen:
+            continue
+        exposed_seen.add(edge.target_id)
+        indeterminate = edge.classification == Classification.INDETERMINATE
+        admin_port = edge.port in {22, 3389}
+        db_port = edge.port in {3306, 5432, 1433, 1521, 6379, 27017}
+        severity = (
+            Severity.MEDIUM
+            if indeterminate
+            else (Severity.HIGH if (admin_port or db_port) else Severity.MEDIUM)
+        )
+        svc = _port_service_label(edge.port, edge.protocol)
+        findings.append(
+            Finding(
+                finding_id=f"FND-NET-{len(exposed_seen):03d}",
+                engine="vpc",
+                rule_id="BG-NET-EXPOSE-001",
+                title=(
+                    f"'{target.resource_address}' may be reachable from the internet ({svc})"
+                    if indeterminate
+                    else f"'{target.resource_address}' is reachable from the internet ({svc})"
+                ),
+                severity=severity,
+                confidence=edge.confidence,
+                classification=edge.classification,
+                explanation=edge.evidence_summary,
+                recommendation=(
+                    "Restrict the security group source CIDR, remove the 0.0.0.0/0 route, "
+                    "or move the asset to a private subnet."
+                ),
+                evidence={
+                    "edge_id": edge.id,
+                    "protocol": edge.protocol,
+                    "port": edge.port,
+                    "rule_trace": list(edge.rule_trace),
+                    "json_pointers": [edge.provenance.json_pointer],
+                },
+                provenance=edge.provenance,
+                affected_addresses=(target.resource_address,),
+                unknown=indeterminate,
+            )
+        )
+
+    # 1c. Coverage honesty: resource types no engine models are never implied safe
+    unsupported: dict[str, list[str]] = {}
+    for asset in compiled.assets:
+        if asset.resource_type not in SUPPORTED_RESOURCE_TYPES and "delete" not in asset.actions:
+            unsupported.setdefault(asset.resource_type, []).append(asset.address)
+    if unsupported:
+        first_addr = sorted(next(iter(unsupported.values())))[0]
+        findings.append(
+            Finding(
+                finding_id="FND-COV-001",
+                engine="compiler",
+                rule_id="BG-COV-UNSUPPORTED-001",
+                title=(
+                    f"{sum(len(v) for v in unsupported.values())} resource(s) of "
+                    f"{len(unsupported)} unsupported type(s) were NOT analyzed"
+                ),
+                severity=Severity.INFO,
+                confidence=Confidence.HIGH,
+                classification=Classification.INDETERMINATE,
+                explanation=(
+                    "No BlastGraph engine models these resource types: "
+                    f"{', '.join(sorted(unsupported))}. Zero findings for them is not clearance."
+                ),
+                recommendation="Review these resources with another tool or extend BlastGraph coverage.",
+                evidence={
+                    "unsupported_types": {k: sorted(v)[:20] for k, v in sorted(unsupported.items())}
+                },
+                provenance=Provenance(first_addr, ""),
+                affected_addresses=tuple(sorted(a for v in unsupported.values() for a in v))[:50],
+                unknown=True,
             )
         )
 
