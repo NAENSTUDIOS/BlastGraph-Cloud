@@ -1,6 +1,6 @@
 export const PINNED_CORE_VERSION = "1.0.0";
 export const PINNED_CORE_WHEEL_SHA256 =
-  "176bfafdc5d84372d86b0786dfac90067bcc83c6fb8334cc0761af6ecf02c9a7";
+  "fa2ea3bdb7e01d0c7e19cb9b150ae1dbcee0110ad94e37bebb3c97c4d94734ae";
 
 export const SAMPLE_SYNTHETIC_TELEMETRY: Record<string, unknown> = {
   cloudtrail_trails: [

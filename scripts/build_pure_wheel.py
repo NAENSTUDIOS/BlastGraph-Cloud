@@ -31,7 +31,11 @@ def build_pure_wheel(project_dir: Path, wheel_dir: Path) -> Path:
     version: str = proj["version"]
     dist_name = _norm_dist_name(name)
     src_where = (
-        meta.get("tool", {}).get("setuptools", {}).get("packages", {}).get("find", {}).get("where", ["src"])
+        meta.get("tool", {})
+        .get("setuptools", {})
+        .get("packages", {})
+        .get("find", {})
+        .get("where", ["src"])
     )
     src_root = project_dir / src_where[0]
     wheel_dir.mkdir(parents=True, exist_ok=True)
@@ -71,11 +75,11 @@ def build_pure_wheel(project_dir: Path, wheel_dir: Path) -> Path:
         _write_entry(zf, f"{dist_info}/METADATA", metadata_bytes)
 
         wheel_bytes = (
-            "Wheel-Version: 1.0\n"
-            "Generator: blastgraph-stdlib-wheel (1.0.0)\n"
-            "Root-Is-Purelib: true\n"
-            "Tag: py3-none-any\n"
-        ).encode("utf-8")
+            b"Wheel-Version: 1.0\n"
+            b"Generator: blastgraph-stdlib-wheel (1.0.0)\n"
+            b"Root-Is-Purelib: true\n"
+            b"Tag: py3-none-any\n"
+        )
         _write_entry(zf, f"{dist_info}/WHEEL", wheel_bytes)
 
         scripts = proj.get("scripts", {})
@@ -83,7 +87,9 @@ def build_pure_wheel(project_dir: Path, wheel_dir: Path) -> Path:
             ep_lines = ["[console_scripts]"]
             for k, v in sorted(scripts.items()):
                 ep_lines.append(f"{k} = {v}")
-            _write_entry(zf, f"{dist_info}/entry_points.txt", ("\n".join(ep_lines) + "\n").encode("utf-8"))
+            _write_entry(
+                zf, f"{dist_info}/entry_points.txt", ("\n".join(ep_lines) + "\n").encode("utf-8")
+            )
 
         buf = io.StringIO()
         writer = csv.writer(buf, lineterminator="\n")
@@ -98,7 +104,9 @@ def build_pure_wheel(project_dir: Path, wheel_dir: Path) -> Path:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build pure-Python PEP 427 wheel using stdlib only.")
+    parser = argparse.ArgumentParser(
+        description="Build pure-Python PEP 427 wheel using stdlib only."
+    )
     parser.add_argument("project_dir", type=Path)
     parser.add_argument("--wheel-dir", type=Path, required=True)
     args = parser.parse_args()
